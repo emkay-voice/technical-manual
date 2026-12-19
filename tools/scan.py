@@ -482,7 +482,9 @@ def scan_python(path):
     for f, tree in trees:
         PyScan(os.path.relpath(f, path), consts, found).visit(tree)
     # message.response() inside a handler answers the message(s) that handler listens to
-    handlers = {h: set(m for m in msgs if good(m)) for h, msgs in pairs.items()}
+    # pairs whose first is a whole message name ("ovos.home.get"), not a part ("stop" in a loop)
+    pairs = {h: {m for m in msgs if good(m) and ("." in m or ":" in m)} for h, msgs in pairs.items()}
+    handlers = {h: set(msgs) for h, msgs in pairs.items()}
     found["msg_handlers"] = {}
     for h, msgs in pairs.items():
         for m in msgs:
