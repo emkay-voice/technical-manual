@@ -35,6 +35,13 @@ CATALOG = ROOT / "data" / "catalog.json"
 OVOS_MANUAL = "https://openvoiceos.github.io/ovos-technical-manual/"
 OVOS_MESSAGES = "https://openvoiceos.github.io/message_spec/"
 GH = "https://github.com/"
+LOCALIZE = "https://openvoiceos.github.io/ovos-localize/"
+
+
+def localize_url(r):
+    """The repo's page on OVOS Localize, where its texts are translated – None when it isn't there."""
+    loc = r.get("localize")
+    return f'{LOCALIZE}#/skill/{loc["id"]}' if loc else None
 #: the sender of a control-panel page's messages (ovos-control-panel, drawing the repo's controlpanel.json)
 PANEL = "(control panel)"
 
@@ -539,8 +546,12 @@ def component_page(fam, r):
     if others:
         rows.append(("Other dependencies", ", ".join(f"<code>{esc(x)}</code>" for x in others)))
     loc = r["locale"]
-    if loc["languages"]:
-        rows.append(("Languages", f'{len(loc["languages"])}: ' + ", ".join(f"<code>{esc(l)}</code>" for l in loc["languages"])))
+    translate = localize_url(r)
+    if loc["languages"] or translate:
+        rows.append(("Languages", (f'{len(loc["languages"])}: ' + ", ".join(f"<code>{esc(l)}</code>" for l in loc["languages"])
+                                   if loc["languages"] else "") +
+                     (f'{" · " if loc["languages"] else ""}<a href="{esc(translate)}">translated on OVOS Localize</a>'
+                      if translate else "")))
     rows.append(("Code read", f'{r["files"]["python"]} Python files, {r["files"]["js"]} JavaScript files'))
     rows.append(("docs/bus.yaml", '<span class="ok">yes</span>' if r.get("busdoc") and not r["busdoc"].get("error")
                  else f'<span class="warn">{"broken: " + esc(r["busdoc"]["error"]) if r.get("busdoc") else "missing"}</span>'))
@@ -662,6 +673,12 @@ KIND_ORDER = ["app / tool", "GUI client", "library", "pipeline plugin", "PHAL pl
               "skill", "adventure plugin", "teacher data"]
 
 
+def langs_cell(r):
+    n = len(r["locale"]["languages"]) or ""
+    url = localize_url(r)
+    return f'<a href="{esc(url)}" title="translated on OVOS Localize">{n or "Localize"}</a>' if url else str(n)
+
+
 def components_page(fam):
     groups = defaultdict(list)
     for r in fam.repos.values():
@@ -682,7 +699,7 @@ def components_page(fam):
             n_msgs = len(set(r["emits"]) | set(r["listens"]))
             rows.append(f'<tr><td>{icon}</td><td><a href="c-{esc(r["name"])}.html">{esc(r["name"])}</a>'
                         f'<br><span class="meta">{esc(summary)}</span></td><td>{esc(p.get("version") or "")}</td>'
-                        f'<td>{n_msgs or ""}</td><td>{len(r["locale"]["languages"]) or ""}</td></tr>')
+                        f'<td>{n_msgs or ""}</td><td>{langs_cell(r)}</td></tr>')
         b.append(f'<h2 id="{slug(k)}">{esc(k)}</h2><table><tr><th></th><th>Repo</th><th>Version</th>'
                  f'<th>Messages</th><th>Languages</th></tr>{"".join(rows)}</table>')
     return "\n".join(b)

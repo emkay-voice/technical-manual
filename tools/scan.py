@@ -932,6 +932,22 @@ def sources():
     return out
 
 
+LOCALIZE_REPOS = "https://openvoiceos.github.io/ovos-localize/data/repos.json"
+
+
+def localize_repos():
+    """owner/repo (lower case) -> {"id", "languages"} for every repo on OVOS Localize; {} when it can't be read."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(LOCALIZE_REPOS, timeout=30) as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        print(f"OVOS Localize's list can't be read: {e}", file=sys.stderr)
+        return {}
+    return {str(x["repo"]).lower(): {"id": x["id"], "languages": x.get("languages") or []}
+            for x in data if isinstance(x, dict) and x.get("repo") and x.get("id")}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default="/tmp/technical-manual-repos")
@@ -958,6 +974,12 @@ def main():
             print("·", r["full"], file=sys.stderr)
             path = fetch(r["full"], args.dir)
             repos.append(scan(r, path) | {"path": path})
+
+    # the repos OpenVoiceOS' OVOS Localize translates (its own list): a component page links there
+    on_localize = localize_repos()
+    for r in repos:
+        if r["full"].lower() in on_localize:
+            r["localize"] = on_localize[r["full"].lower()]
 
     catalog = {"made": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
                "repos": sorted(repos, key=lambda r: r["name"].lower())}

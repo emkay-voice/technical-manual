@@ -21,6 +21,7 @@ typed by hand except what each repo says about itself in its own files:
 | settings a user can change | `controlpanel.json` (with its English texts), `settingsmeta.json` |
 | settings read without a field | `self.settings.get(…)` / `self.settings[…]` in the code |
 | intents, vocabularies, dialogs, languages | `locale/` |
+| where its texts are translated | [OVOS Localize](https://openvoiceos.github.io/ovos-localize/)'s own list of the repos it translates – a component there links to its page |
 | contracts | `SPEC.md`, `LENDING.md`, `docs/*.md` |
 | configuration shipped | `mycroft.conf` files in the repo |
 
