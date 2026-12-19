@@ -209,7 +209,8 @@ def constants(trees):
     """Constants across the repo: NAME -> [strings] (module and class level, and
     self.NAME = … anywhere), and (message, handler) pairs from lists and dicts
     of handlers, so a handler's message.response() can be named."""
-    out, pairs = {}, {}
+    out, pairs, later = {}, {}, []
+    trees = list(trees)
     for tree in trees:
         bodies = [tree.body] + [n.body for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
         stmts = [s for body in bodies for s in body]
@@ -222,6 +223,8 @@ def constants(trees):
             elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
                 targets, value = [stmt.target], stmt.value
             vals = strings(value) if value is not None else None
+            if vals is None and isinstance(value, (ast.JoinedStr, ast.BinOp)):
+                later.append((targets, value))
             for t in targets:
                 key = t.id if isinstance(t, ast.Name) else t.attr if isinstance(t, ast.Attribute) else None
                 if key and vals:
@@ -237,6 +240,15 @@ def constants(trees):
                 h = handler_name(v)
                 if isinstance(k, ast.Constant) and isinstance(k.value, str) and h:
                     pairs.setdefault(h, set()).add(k.value)
+    # MISSING = f"{PIPELINE_ID}.missing": built from constants read above
+    for _ in range(2):
+        for targets, value in later:
+            vals = PyScan("", out, {}).resolve(value)
+            if vals and not any("{" in v for v in vals):
+                for t in targets:
+                    key = t.id if isinstance(t, ast.Name) else t.attr if isinstance(t, ast.Attribute) else None
+                    if key:
+                        out[key] = list(dict.fromkeys(out.get(key, []) + vals))
     return out, pairs
 
 
