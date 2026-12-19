@@ -487,7 +487,9 @@ def scan_python(path):
                     first = re.split(r"(?<=[.!?])\s|\n\s*\n", doc.strip(), maxsplit=1)[0]
                     found["func_docs"].setdefault(n.name, " ".join(first.split()))
     for f, tree in trees:
-        PyScan(os.path.relpath(f, path), consts, found).visit(tree)
+        # a constant defined in this file wins over one of the same name elsewhere
+        local, _ = constants([tree])
+        PyScan(os.path.relpath(f, path), {**consts, **local}, found).visit(tree)
     # message.response() inside a handler answers the message(s) that handler listens to
     # pairs whose first is a whole message name ("ovos.home.get"), not a part ("stop" in a loop)
     pairs = {h: {m for m in msgs if good(m) and ("." in m or ":" in m)} for h, msgs in pairs.items()}
