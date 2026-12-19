@@ -217,6 +217,24 @@ MADE = [("components.html", "Components"), ("bus.html", "Bus messages"),
 # A peek at the code: holding the mouse over a link to a line of code shows that part of the file, as an
 # editor does – fetched when asked, from the commit the page was made from (raw.githubusercontent.com allows it)
 CSS += """
+/* wide view: the whole window for the wide tables and diagrams; the choice is kept */
+html.wide .wrap { max-width:none; }
+html.wide main { max-width:none; }
+button.widen { display:block; width:100%; margin:0 0 14px; padding:6px 10px; border-radius:8px; cursor:pointer;
+               background:var(--card); border:1px solid var(--line); color:var(--soft); font:inherit; font-size:14px; text-align:left; }
+button.widen:hover { color:var(--ink); border-color:var(--accent); }
+button.widen .to-normal, html.wide button.widen .to-wide { display:none; }
+html.wide button.widen .to-normal { display:inline; }
+@media (max-width:860px) { button.widen { display:none; } }
+.peek .card { padding:10px 14px 12px; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; font-size:14px; line-height:1.5; color:var(--soft); }
+.peek .card b { color:var(--ink); font-weight:600; }
+.peek .card .row { display:flex; gap:10px; align-items:flex-start; }
+.peek .card img { width:40px; height:40px; border-radius:8px; flex:none; }
+.peek .card dl { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; margin:8px 0 0; }
+.peek .card dt { color:var(--muted); } .peek .card dd { margin:0; }
+.peek .card code { font-size:12.5px; }
+.peek .card .note { color:var(--muted); font-size:13px; margin-top:8px; }
+code[data-m], code[data-s] { cursor:help; }
 .peek { position:fixed; z-index:50; width:min(640px, 92vw); background:var(--code); border:1px solid var(--line);
         border-radius:10px; box-shadow:0 12px 40px rgba(0,0,0,.55); font-size:13px; overflow:hidden; }
 .peek .head { padding:6px 12px; color:var(--muted); border-bottom:1px solid var(--line); background:var(--card);
@@ -229,78 +247,229 @@ CSS += """
 .peek .wait { padding:10px 12px; color:var(--muted); }
 """
 
-PEEK_JS = """<script>
+PEEK_JS = r"""<script>
 (function () {
-  if (!window.matchMedia || !matchMedia("(hover: hover)").matches) return;   // a phone taps through to GitHub
-  var RE = /^https:\\/\\/github\\.com\\/([^/]+\\/[^/]+)\\/blob\\/([^/]+)\\/([^#]+)#L(\\d+)$/;
-  var files = {}, box = null, showT = 0, hideT = 0, current = null;
-  var KW = /\\b(def|class|return|if|elif|else|for|while|in|not|and|or|import|from|as|with|try|except|finally|raise|yield|lambda|pass|break|continue|async|await|None|True|False|self|function|const|let|var|new|this|null|undefined|true|false|export|default|case|switch|typeof|of)\\b/;
-  function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  // Hold the mouse over something and a little window says more, as an editor does:
+  // a line of code, a bus message, a component, a setting – from peek.json, made with the pages –
+  // and, read live, a package on PyPI, a commit and a repo's open technical-manual issue on GitHub.
+  if (!window.matchMedia || !matchMedia("(hover: hover)").matches) return;   // a phone taps through
+  var CODE = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/blob\/([^/]+)\/([^#]+)#L(\d+)$/;
+  var COMMIT = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/commit\/([0-9a-f]{7,40})$/;
+  var PYPI = /^https:\/\/pypi\.org\/project\/([^/]+)\/?$/;
+  var COMP = /(?:^|\/)c-([^/?#]+)\.html(?:#.*)?$/;
+  var cache = {}, box = null, showT = 0, hideT = 0, current = null, data = null;
+
+  function esc(t) { return String(t == null ? "" : t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function once(key, make) { return cache[key] || (cache[key] = make()); }
+  function peekData() { return data || (data = fetch("peek.json").then(function (r) { return r.json(); })); }
+  function when(iso) { try { return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }); } catch (e) { return iso; } }
+
+  // GitHub lets a browser that isn't logged in ask 60 times an hour: say so when it is used up
+  function github(url) {
+    return once(url, function () {
+      return fetch(url, { headers: { Accept: "application/vnd.github+json" } }).then(function (r) {
+        if (r.ok) return r.json();
+        var left = r.headers.get("x-ratelimit-remaining"), reset = r.headers.get("x-ratelimit-reset");
+        if ((r.status === 403 || r.status === 429) && left === "0") {
+          delete cache[url];
+          var at = reset ? new Date(+reset * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : "";
+          throw new Error("GitHub lets a browser that isn't logged in ask 60 times an hour, and this hour's are used up" +
+                          (at ? " – more at " + at : "") + ". The link still works.");
+        }
+        throw new Error("GitHub didn't answer (" + r.status + "). The link still works.");
+      });
+    });
+  }
+
+  // ---- what each kind of thing shows
+  var KW = /^(def|class|return|if|elif|else|for|while|in|not|and|or|import|from|as|with|try|except|finally|raise|yield|lambda|pass|break|continue|async|await|None|True|False|self|function|const|let|var|new|this|null|undefined|true|false|export|default|case|switch|typeof|of)$/;
   function paint(line, py) {
-    // strings, comments, numbers and keywords – enough to read it as code
-    var re = py ? /("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|#.*$|\\b\\d+(?:\\.\\d+)?\\b|\\b[A-Za-z_]\\w*\\b)/g
-                : /("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|`(?:[^`\\\\]|\\\\.)*`|\\/\\/.*$|\\b\\d+(?:\\.\\d+)?\\b|\\b[A-Za-z_$][\\w$]*\\b)/g;
+    var re = py ? /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#.*$|\b\d+(?:\.\d+)?\b|\b[A-Za-z_]\w*\b)/g
+                : /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\/\/.*$|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b)/g;
     var out = "", last = 0, m;
     while ((m = re.exec(line))) {
       var t = m[0], cls = "";
       if (t[0] === '"' || t[0] === "'" || t[0] === "`") cls = "s";
       else if (t[0] === "#" || t.slice(0, 2) === "//") cls = "c";
-      else if (/^\\d/.test(t)) cls = "n";
-      else if (KW.test(t) && t.length === (t.match(KW) || [""])[0].length) cls = "k";
+      else if (/^\d/.test(t)) cls = "n";
+      else if (KW.test(t)) cls = "k";
       out += esc(line.slice(last, m.index)) + (cls ? '<span class="' + cls + '">' + esc(t) + "</span>" : esc(t));
       last = m.index + t.length;
     }
     return out + esc(line.slice(last));
   }
-  function load(url) {
-    if (!files[url]) files[url] = fetch(url).then(function (r) {
-      if (!r.ok) throw new Error(r.status); return r.text();
-    }).then(function (t) { return t.split("\\n"); });
-    return files[url];
+  function code(m) {
+    var at = +m[4], path = decodeURIComponent(m[3]), py = /\.py$/.test(path);
+    return {
+      head: m[1] + " · " + path + ":" + at,
+      body: once("raw:" + m[1] + m[2] + m[3], function () {
+        return fetch("https://raw.githubusercontent.com/" + m[1] + "/" + m[2] + "/" + m[3]).then(function (r) {
+          if (!r.ok) throw new Error("The code can't be read from here – the link opens it on GitHub."); return r.text();
+        }).then(function (t) { return t.split("\n"); });
+      }).then(function (lines) {
+        var from = Math.max(1, at - 4), to = Math.min(lines.length, at + 8), html = "";
+        for (var i = from; i <= to; i++)
+          html += '<span class="ln' + (i === at ? " at" : "") + '"><i>' + i + "</i>" + paint(lines[i - 1] || "", py) + "</span>";
+        return "<pre>" + html + "</pre>";
+      })
+    };
   }
-  function place(a) {
-    var r = a.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
-    var x = Math.min(Math.max(8, r.left), innerWidth - w - 8);
-    var y = r.bottom + 6 + h > innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6;
-    box.style.left = x + "px"; box.style.top = y + "px";
+  function names(list) { return list && list.length ? list.map(function (n) { return "<code>" + esc(n) + "</code>"; }).join(", ") : "–"; }
+  function card(html) { return '<div class="card">' + html + "</div>"; }
+  function message(name) {
+    return { head: "bus message · " + name, body: peekData().then(function (d) {
+      var x = d.m[name]; if (!x) return null;
+      return card((x.d ? "<b>" + esc(x.d) + "</b>" : '<span class="note">No description yet.</span>') +
+        "<dl><dt>Sent by</dt><dd>" + names(x.s) + "</dd><dt>Heard by</dt><dd>" + names(x.h) + "</dd>" +
+        (x.k.length ? "<dt>Data</dt><dd>" + names(x.k) + "</dd>" : "") + "</dl>" +
+        (x.o ? '<div class="note">An OpenVoiceOS message.</div>' : ""));
+    }) };
+  }
+  function component(name, onHealth) {
+    var body = peekData().then(function (d) {
+      var x = d.c[name]; if (!x) return null;
+      var html = '<div class="row">' + (x.i ? '<img alt="" ' + 'src' + '="' + esc(x.i) + '">' : "") +
+        "<div><b>" + esc(name) + "</b> " + '<span class="kind">' + esc(x.k) + "</span><br>" + esc(x.d) + "</div></div>" +
+        "<dl>" + (x.v ? "<dt>Version</dt><dd>" + esc(x.v) + "</dd>" : "") +
+        "<dt>Messages</dt><dd>" + (x.n || "–") + "</dd><dt>Languages</dt><dd>" + (x.l || "–") + "</dd></dl>";
+      if (!onHealth) return card(html);
+      // on the Health page: is there an open issue for it?
+      return github("https://api.github.com/repos/" + x.f + "/issues?state=open&labels=technical-manual&per_page=5")
+        .then(function (issues) {
+          var i = (issues || []).filter(function (i) { return !i.pull_request; })[0];
+          return card(html + '<div class="note">' + (i
+            ? 'Open issue: <b>#' + i.number + "</b> " + esc(i.title) + " – updated " + esc(when(i.updated_at))
+            : "No open issue yet – the next night's check makes one.") + "</div>");
+        }, function (e) { return card(html + '<div class="note">' + esc(e.message) + "</div>"); });
+    });
+    return { head: "component · " + name, body: body };
+  }
+  function setting(key) {
+    return { head: "setting · " + key.replace("/", " · "), body: peekData().then(function (d) {
+      var x = d.s[key]; if (!x) return null;
+      return card((x.l ? "<b>" + esc(x.l) + "</b>" : "") + (x.h ? "<br>" + esc(x.h) : "") +
+        "<dl>" + (x.t ? "<dt>Type</dt><dd>" + esc(x.t) + "</dd>" : "") +
+        (x.v != null ? "<dt>Default</dt><dd><code>" + esc(JSON.stringify(x.v)) + "</code></dd>" : "") +
+        (x.o && x.o.length ? "<dt>Choices</dt><dd>" + names(x.o.map(function (o) { return typeof o === "object" ? (o.value != null ? o.value : JSON.stringify(o)) : o; })) + "</dd>" : "") +
+        (x.w ? "<dt>Stored in</dt><dd><code>" + esc(x.w) + "</code></dd>" : "") + "</dl>");
+    }) };
+  }
+  function pypi(pkg) {
+    return { head: "PyPI · " + pkg, body: once("pypi:" + pkg, function () {
+      return fetch("https://pypi.org/pypi/" + encodeURIComponent(pkg) + "/json").then(function (r) {
+        if (r.status === 404) throw new Error("Not on PyPI (yet)."); if (!r.ok) throw new Error("PyPI didn't answer (" + r.status + ").");
+        return r.json();
+      });
+    }).then(function (j) {
+      var v = j.info.version, files = (j.releases[v] || [])[0];
+      var read = (document.querySelector("a[href*='pypi.org/project/" + pkg + "']") || {}).parentElement;
+      var here = read && (read.textContent.match(/\s(\d[\w.\-+]*)\s*$/) || [])[1];
+      return card("<b>" + esc(j.info.name) + " " + esc(v) + "</b> on PyPI" +
+        (files ? " – released " + esc(when(files.upload_time_iso_8601)) : "") + "<br>" + esc(j.info.summary || "") +
+        (here && here !== v ? '<div class="note">This page was made from <code>' + esc(here) + "</code>; PyPI has <code>" + esc(v) + "</code>.</div>" : ""));
+    }) };
+  }
+  function commit(m) {
+    return { head: m[1] + " · commit " + m[2].slice(0, 7), body: github("https://api.github.com/repos/" + m[1] + "/commits/" + m[2])
+      .then(function (c) {
+        var msg = c.commit.message.split("\n"), first = msg.shift(), rest = msg.join("\n").trim();
+        return card("<b>" + esc(first) + "</b>" + (rest ? '<div class="note" style="white-space:pre-wrap">' + esc(rest.slice(0, 600)) + "</div>" : "") +
+          "<dl><dt>By</dt><dd>" + esc(c.commit.author.name) + "</dd><dt>When</dt><dd>" + esc(when(c.commit.author.date)) + "</dd>" +
+          (c.stats ? "<dt>Changed</dt><dd>" + (c.files || []).length + " files, +" + c.stats.additions + " −" + c.stats.deletions + "</dd>" : "") + "</dl>");
+      }) };
+  }
+
+  // ---- what is under the mouse
+  var onHealth = /(^|\/)health\.html$/.test(location.pathname);
+  function what(el) {
+    var a = el.closest && el.closest("a[href]"), c = el.closest && el.closest("code"), m;
+    if (c && c.dataset.s) return { key: "s:" + c.dataset.s, el: c, make: function () { return setting(c.dataset.s); } };
+    if (a) {
+      var h = a.href;
+      if ((m = CODE.exec(h))) return { key: h, el: a, make: function () { return code(m); } };
+      if ((m = COMMIT.exec(h))) return { key: h, el: a, make: function () { return commit(m); } };
+      if ((m = PYPI.exec(h))) return { key: h, el: a, make: function () { return pypi(decodeURIComponent(m[1])); } };
+      if (a.closest("nav") || a.closest(".peek")) return null;
+      if ((m = COMP.exec(a.getAttribute("href") || "")) && a.origin === location.origin) {
+        var name = decodeURIComponent(m[1]);
+        return { key: "c:" + name, el: a, make: function () { return component(name, onHealth && !!a.closest("h2")); } };
+      }
+    }
+    // a bus message: a link to its entry, or its name written in the text
+    if (c && !c.closest("pre") && !c.closest(".peek")) {
+      var t = c.textContent.trim();
+      if (/^[A-Za-z][\w-]*(?:[.:][\w{}-]+)+$/.test(t) && !(a && /(?:^|\/)bus-[^/]*\.html#/.test(a.getAttribute("href") || "") && location.hash.slice(1) === a.hash.slice(1)))
+        return { key: "m:" + t, el: c, make: function () { return message(t); }, quiet: true };
+    }
+    return null;
+  }
+
+  function place(el) {
+    var r = el.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
+    box.style.left = Math.min(Math.max(8, r.left), innerWidth - w - 8) + "px";
+    box.style.top = (r.bottom + 6 + h > innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6) + "px";
   }
   function hide() { if (box) { box.remove(); box = null; current = null; } }
-  function show(a) {
-    var m = RE.exec(a.href); if (!m) return;
-    var at = +m[4], path = decodeURIComponent(m[3]), py = /\\.py$/.test(path);
-    hide(); current = a;
+  function show(t) {
+    var p = t.make();
+    hide(); current = t.key;
     box = document.createElement("div"); box.className = "peek";
-    box.innerHTML = '<div class="head">' + esc(m[1] + " · " + path + ":" + at) + '</div><div class="wait">Reading the code…</div>';
+    box.innerHTML = '<div class="head">' + esc(p.head) + '</div><div class="wait">Reading…</div>';
     box.addEventListener("mouseenter", function () { clearTimeout(hideT); });
     box.addEventListener("mouseleave", function () { hideT = setTimeout(hide, 250); });
-    document.body.appendChild(box); place(a);
-    load("https://raw.githubusercontent.com/" + m[1] + "/" + m[2] + "/" + m[3]).then(function (lines) {
-      if (current !== a || !box) return;
-      var from = Math.max(1, at - 4), to = Math.min(lines.length, at + 8), html = "";
-      for (var i = from; i <= to; i++)
-        html += '<span class="ln' + (i === at ? " at" : "") + '"><i>' + i + "</i>" + paint(lines[i - 1] || "", py) + "</span>";
-      box.querySelector(".wait").outerHTML = "<pre>" + html + "</pre>";
-      place(a);
-    }).catch(function () {
-      if (current === a && box) box.querySelector(".wait").textContent = "The code can't be read from here – the link opens it on GitHub.";
+    if (t.quiet) box.style.visibility = "hidden";   // a name that may not be a message: show only when it is
+    document.body.appendChild(box); place(t.el);
+    var mine = box;
+    p.body.then(function (html) {
+      if (box !== mine) return;
+      if (html == null) { hide(); return; }
+      box.querySelector(".wait").outerHTML = html; box.style.visibility = ""; place(t.el);
+    }, function (e) {
+      if (box !== mine) return;
+      box.querySelector(".wait").textContent = e.message; box.style.visibility = ""; place(t.el);
     });
   }
   document.addEventListener("mouseover", function (e) {
-    var a = e.target.closest && e.target.closest("a[href*='/blob/'][href*='#L']");
-    if (!a || a === current) { if (a) clearTimeout(hideT); return; }
-    clearTimeout(showT); clearTimeout(hideT);
-    showT = setTimeout(function () { show(a); }, 350);
+    var t = what(e.target);
+    if (!t) return;
+    clearTimeout(hideT);
+    if (t.key === current) return;
+    clearTimeout(showT);
+    showT = setTimeout(function () { show(t); }, 350);
   });
   document.addEventListener("mouseout", function (e) {
-    var a = e.target.closest && e.target.closest("a[href*='/blob/'][href*='#L']");
-    if (!a) return;
+    var t = what(e.target);
+    if (!t) return;
+    if (e.relatedTarget && t.el.contains(e.relatedTarget)) return;
     clearTimeout(showT);
-    if (a === current) hideT = setTimeout(hide, 250);
+    if (t.key === current) hideT = setTimeout(hide, 250);
   });
   document.addEventListener("keydown", function (e) { if (e.key === "Escape") hide(); });
   addEventListener("scroll", hide, { passive: true });
 })();
 </script>"""
+
+
+def peek_data(fam):
+    """What the pop-ups say about a message, a component and a setting (peek.json)."""
+    msgs = {}
+    for m in fam.msgs:
+        keys, documented = fam.data(m)
+        msgs[m] = {"d": fam.description(m) or "", "s": fam.senders(m)[:8], "h": fam.listeners(m)[:8],
+                   "k": sorted(set(keys) | set(documented))[:12], "o": 1 if fam.is_ovos(m) else 0,
+                   "u": f"bus-{slug(namespace(m))}.html#{slug(m)}"}
+    comps, sets = {}, {}
+    for name, r in fam.repos.items():
+        p = r["pyproject"] or {}
+        comps[name] = {"f": r["full"], "d": p.get("summary") or r.get("about") or "", "k": p.get("kind") or "app / tool",
+                       "v": p.get("version") or "", "p": p.get("package") or "",
+                       "i": f'images/repos/{name}{Path(r["icon"]).suffix}' if r.get("icon") else "",
+                       "n": len(set(r["emits"]) | set(r["listens"])), "l": len(r["locale"]["languages"])}
+        for st in r["settings"]:
+            sets[f'{name}/{st["name"]}'] = {"l": st.get("label") or "", "h": st.get("hint") or "", "t": st.get("type") or "",
+                                            "v": st.get("default"), "o": (st.get("options") or [])[:12],
+                                            "w": st.get("where") or ""}
+    return {"m": msgs, "c": comps, "s": sets}
 
 
 def page(title, body, here, nav, made_on=None, prev=None, nxt=None):
@@ -326,11 +495,13 @@ def page(title, body, here, nav, made_on=None, prev=None, nxt=None):
 <meta name="theme-color" content="#05070a">
 <link rel="icon" href="images/icons/emkay.png">
 <style>{CSS}</style>
+<script>try {{ if (localStorage.getItem("tm-wide") === "1") document.documentElement.classList.add("wide"); }} catch (e) {{}}</script>
 </head>
 <body>
 <div class="wrap">
 <nav class="toc">
   <a class="brand" href="index.html"><img src="images/icons/emkay.png" alt="">TECHNICAL</a>
+  <button class="widen" type="button" onclick="var w=document.documentElement.classList.toggle('wide');try{{localStorage.setItem('tm-wide',w?'1':'0')}}catch(e){{}}" title="Switch between the normal width and the whole window"><span class="to-wide">⇔ Wide view</span><span class="to-normal">⇥ Normal view</span></button>
   <form class="find" action="search.html" role="search"><input name="q" type="search" placeholder="Search: a message, a repo, a setting…" aria-label="Search the technical manual"></form>
   <ol>{toc}</ol>
   <a class="back" href="../manual/">← the manual</a>
@@ -717,7 +888,7 @@ def settings_tables(r):
     out = []
     if r["settings"]:
         rows = "".join(
-            f'<tr><td><code>{esc(s["name"])}</code></td><td>{esc(s.get("label") or "")}'
+            f'<tr><td><code data-s="{esc(r["name"])}/{esc(s["name"])}">{esc(s["name"])}</code></td><td>{esc(s.get("label") or "")}'
             f'{"<br><span class=meta>" + esc(s["hint"]) + "</span>" if s.get("hint") else ""}</td>'
             f'<td>{esc(s.get("type"))}</td><td><code>{esc(json.dumps(s.get("default"), ensure_ascii=False)) if s.get("default") is not None else ""}</code></td>'
             f'<td>{", ".join("<code>" + esc(o) + "</code>" for o in s.get("options") or [])}</td>'
@@ -872,7 +1043,7 @@ def settings_page(fam):
     b.append("<h2>Settings per component</h2><table><tr><th>Component</th><th>Key</th><th>Type</th><th>Default</th><th>Stored in</th></tr>")
     for r in sorted(fam.repos.values(), key=lambda r: r["name"]):
         for s in r["settings"]:
-            b.append(f'<tr><td><a href="c-{r["name"]}.html#settings">{esc(r["name"])}</a></td><td><code>{esc(s["name"])}</code></td>'
+            b.append(f'<tr><td><a href="c-{r["name"]}.html#settings">{esc(r["name"])}</a></td><td><code data-s="{esc(r["name"])}/{esc(s["name"])}">{esc(s["name"])}</code></td>'
                      f'<td>{esc(s.get("type"))}</td><td><code>{esc(json.dumps(s.get("default"), ensure_ascii=False)) if s.get("default") is not None else ""}</code></td>'
                      f'<td>{esc(s.get("where") or "")}</td></tr>')
     b.append("</table>")
@@ -1137,6 +1308,8 @@ def main():
     write("settings.html", page("Settings and configuration", settings_page(fam), "settings.html", nav, fam.made))
     write("health.html", page("Health", health_page(fam), "health.html", nav, fam.made))
     write("search.html", page("Search", search_page(), "search.html", nav, fam.made))
+    (SITE / "peek.json").write_text(json.dumps(peek_data(fam), ensure_ascii=False, separators=(",", ":"), default=str),
+                                    encoding="utf-8")
     (SITE / "search.json").write_text(json.dumps(search_index(fam, pages), ensure_ascii=False, separators=(",", ":")),
                                       encoding="utf-8")
 

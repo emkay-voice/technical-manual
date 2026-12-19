@@ -29,6 +29,13 @@ Each made page says when it was made and links every message to the line of
 code it was found in, at the commit that was read. Hold the mouse over such a link and
 the lines around it show, as in an editor – read from that commit, when you ask.
 
+The same works for more: a bus message's name anywhere (what it does, who sends and hears it, its
+data), a component (what it is, its version, messages and languages), a setting (its label, hint,
+default and choices), a package (the newest version on PyPI), a commit (its message and date), and on
+the Health page whether a repo has an open issue. The last two ask GitHub, which lets a browser that
+isn't logged in ask 60 times an hour; when that's used up the window says so, and the links still
+work. **⇔ Wide view** at the top of the menu gives the wide tables and diagrams the whole window.
+
 The search box at the top of the menu finds a message, a repo, a setting or a
 word in every page, and groups what it finds by where it is.
 
