@@ -312,8 +312,9 @@ class PyScan(ast.NodeVisitor):
                 if isinstance(v, ast.Constant):
                     parts.append([str(v.value)])
                 else:
-                    r = self.resolve(v.value)
-                    parts.append(r[:60] if r else ["{" + ast.unparse(v.value) + "}"])
+                    # "" is a default (teacher_id = ""), never a part of a real name
+                    r = [x for x in self.resolve(v.value) or [] if x]
+                    parts.append(r[:60] if r else [placeholder(v.value)])
             return self.combine(parts)
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)) and len(node.generators) == 1:
             # (PREFIX + t for t in TOPICS), {t: handler for t in TOPICS}: each name, made
@@ -356,8 +357,8 @@ class PyScan(ast.NodeVisitor):
             # TOPICS + tuple(…): one list after the other, not strings joined
             return (self.resolve(node.left) or []) + (self.resolve(node.right) or []) or None
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            a = self.resolve(node.left) or ["{" + ast.unparse(node.left) + "}"]
-            b = self.resolve(node.right) or ["{" + ast.unparse(node.right) + "}"]
+            a = [x for x in self.resolve(node.left) or [] if x] or [placeholder(node.left)]
+            b = [x for x in self.resolve(node.right) or [] if x] or [placeholder(node.right)]
             if a[0].startswith("{") and b[0].startswith("{"):
                 return None
             return self.combine([a[:60], b[:60]])
@@ -386,7 +387,8 @@ class PyScan(ast.NodeVisitor):
                 self.found["dynamic"].append({"file": self.rel, "line": line, "how": how, "expr": expr[:120]})
             return []
         for v in vals:
-            m = re.fullmatch(r"\{[^}]*\}([A-Za-z_][\w.\-]*)", v)
+            # {prefix}calm, or ovos.teacher.{id}.calm: every name that ends so (a teacher's page under its own prefix)
+            m = re.fullmatch(r"\{[^}]*\}([A-Za-z_][\w.\-]*)", v) or re.fullmatch(r".*\}\.([A-Za-z_][\w\-]*)", v)
             if m and what == "listens":
                 self.found["suffixes"].setdefault(m.group(1), []).append(
                     {"file": self.rel, "line": line, "how": how, **{k: x for k, x in extra.items() if x}})
@@ -565,6 +567,13 @@ class PyScan(ast.NodeVisitor):
     @staticmethod
     def handler(node):
         return "lambda" if isinstance(node, ast.Lambda) else handler_name(node)
+
+
+def placeholder(node):
+    """An unknown part of a name: {teacher_id} for self.teacher_id – one part, no dots, so a
+    documented ovos.teacher.{id}.calm matches it."""
+    text = re.sub(r"^self\.", "", ast.unparse(node))
+    return "{" + (re.sub(r"\W+", "_", text).strip("_") or "x") + "}"
 
 
 def helpers(trees):

@@ -19,6 +19,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      HAS_APP: ${{ secrets.ISSUES_APP_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,14 +36,23 @@ jobs:
           python tools/build.py
           python tools/health_summary.py >> "$GITHUB_STEP_SUMMARY"
       # The findings as an issue in each repo they are about (label technical-manual), kept up to date and
-      # closed when all agree (tools/issues.py). Nightly and when run by hand. Needs the secret ISSUES_TOKEN:
-      # a token that may write issues in the emkay-voice repos (fine-grained: Issues read and write).
+      # closed when all agree (tools/issues.py). Nightly and when run by hand. As the bot when the GitHub App
+      # is there (secrets ISSUES_APP_ID and ISSUES_APP_KEY: an app of emkay-voice, Issues read and write,
+      # installed on all repos), else with the token ISSUES_TOKEN; with neither, no issues.
+      - name: The bot's token
+        id: app
+        if: github.event_name != 'push' && env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.ISSUES_APP_ID }}
+          private-key: ${{ secrets.ISSUES_APP_KEY }}
+          owner: emkay-voice
       - name: Issues in the repos
         if: github.event_name != 'push'
         env:
-          GH_TOKEN: ${{ secrets.ISSUES_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.ISSUES_TOKEN }}
         run: |
-          [ -n "$GH_TOKEN" ] || { echo "no ISSUES_TOKEN: no issues made"; exit 0; }
+          [ -n "$GH_TOKEN" ] || { echo "no ISSUES_APP_KEY or ISSUES_TOKEN: no issues made"; exit 0; }
           python tools/issues.py --apply | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-pages-artifact@v3
         with:
