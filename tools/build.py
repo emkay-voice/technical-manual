@@ -226,6 +226,9 @@ def slug(s):
 
 def render(text):
     text = text.replace("../images/", "images/")
+    # the README has the site's own pages at their full address (it is read on GitHub and PyPI
+    # too, design: guide/readme.md); here they are pages next to it
+    text = re.sub(r"\]\(" + re.escape(S["url"]) + r"([^)\s]+)\)", r"](\1)", text)
     text = re.sub(r"\]\((?:\.\./)?README\.md(#[^)]*)?\)", r"](index.html\1)", text)
     text = re.sub(r'(\]\(|href=")(?:docs/)?(\d\d-[a-z0-9-]+)\.md', r"\1\2.html", text)
     body = markdown.markdown(text, extensions=["tables", "fenced_code", "toc", "md_in_html"],
