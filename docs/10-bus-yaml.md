@@ -42,6 +42,7 @@ listens:                        # what this repo hears and answers
 | `data` | both | the data: `{key: meaning}`, or one line |
 | `reply` | `listens` | what `<message>.response` carries |
 | `example` | both | one message as JSON |
+| `group` | `listens` | `read`, `control` or `admin` – what peers may lend it as (an offer's groups) |
 | `owner: emkay` | both | an Emkay message under an OVOS-like prefix, so it isn't shown as OpenVoiceOS' |
 
 OpenVoiceOS' own messages that the repo sends or hears (`speak`,

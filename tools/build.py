@@ -159,6 +159,20 @@ figure.diagram { margin:18px 0 26px; overflow-x:auto; background:var(--code); bo
 figure.diagram svg { display:block; }
 details { margin:8px 0; } summary { cursor:pointer; color:var(--soft); }
 nav.toc .sep { color:var(--muted); font-size:12px; letter-spacing:.12em; margin:16px 10px 4px; }
+form.find { margin:0 0 16px; }
+form.find input, .bigfind input { width:100%; background:var(--card); border:1px solid var(--line); border-radius:10px;
+  color:var(--ink); padding:8px 11px; font:inherit; font-size:14px; }
+form.find input:focus, .bigfind input:focus { outline:none; border-color:var(--accent); }
+.bigfind input { font-size:18px; padding:11px 14px; }
+.hits h2 { display:flex; justify-content:space-between; align-items:baseline; }
+.hits h2 small { color:var(--muted); font-size:14px; font-weight:400; }
+.hit { padding:9px 0; border-bottom:1px solid var(--line); }
+.hit a { font-weight:600; text-decoration:none; }
+.hit .where { color:var(--muted); font-size:13px; margin-left:8px; }
+.hit p { margin:3px 0 0; font-size:15px; }
+.hit mark { background:#1f3a52; color:var(--ink); border-radius:3px; padding:0 2px; }
+.more { background:none; border:1px solid var(--line); color:var(--soft); border-radius:10px; padding:6px 12px; margin-top:10px; cursor:pointer; }
+@media (max-width:860px) { form.find { display:block; } }
 """
 
 
@@ -221,6 +235,7 @@ def page(title, body, here, nav, made_on=None, prev=None, nxt=None):
 <div class="wrap">
 <nav class="toc">
   <a class="brand" href="index.html"><img src="images/icons/emkay.png" alt="">TECHNICAL</a>
+  <form class="find" action="search.html" role="search"><input name="q" type="search" placeholder="Search: a message, a repo, a setting…" aria-label="Search the technical manual"></form>
   <ol>{toc}</ol>
   <a class="back" href="../manual/">← the manual</a>
   <a class="back" href="../">← emkay.ai</a>
@@ -864,6 +879,114 @@ def health_page(fam):
     return "\n".join(b)
 
 
+# ----------------------------------------------------------------------------- search
+
+#: the groups on the results page, in this order
+GROUPS = ["Chapters", "Components", "Bus messages", "Settings"]
+
+
+def plain(htm):
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", htm))).strip()
+
+
+def search_index(fam, pages):
+    """Everything worth finding, each with where it lives: g (group), t (title), u (link),
+    w (where, shown beside the title), x (text shown), k (more words it is found by)."""
+    out = []
+    for path, name, title in [(ROOT / "README.md", "index.html", "Contents")] + list(pages):
+        body = render(path.read_text(encoding="utf-8"))
+        parts = re.split(r'<h2 id="([^"]+)">(.*?)</h2>', body)
+        out.append({"g": "Chapters", "t": title, "u": name, "w": "", "x": plain(parts[0])[:220]})
+        for i in range(1, len(parts) - 2, 3):
+            text = plain(parts[i + 2])
+            out.append({"g": "Chapters", "t": plain(parts[i + 1]), "u": f"{name}#{parts[i]}", "w": title,
+                        "x": text[:220], "k": text[220:1500]})
+    for r in fam.repos.values():
+        p = r["pyproject"] or {}
+        out.append({"g": "Components", "t": r["name"], "u": f"c-{r['name']}.html", "w": p.get("kind") or "",
+                    "x": (p.get("summary") or r.get("about") or "")[:220],
+                    "k": " ".join([r["full"], p.get("package") or "", " ".join(r.get("topics") or []),
+                                   " ".join((p.get("entry_points") or {}).keys())])})
+    for m in fam.msgs:
+        senders, listeners = fam.senders(m), fam.listeners(m)
+        if not senders and not listeners:
+            continue
+        who = ("sent by " + ", ".join(senders) if senders else "") + \
+              ("; heard by " + ", ".join(listeners) if listeners else "")
+        out.append({"g": "Bus messages", "t": m, "u": f"bus-{slug(namespace(m))}.html#{slug(m)}",
+                    "w": "OpenVoiceOS" if fam.is_ovos(m) else namespace(m),
+                    "x": (fam.description(m) or who.strip("; "))[:220], "k": who})
+    for r in fam.repos.values():
+        for st in r["settings"]:
+            out.append({"g": "Settings", "t": st["name"], "u": f"c-{r['name']}.html#settings", "w": r["name"],
+                        "x": " · ".join(str(x) for x in (st.get("label"), st.get("type"), st.get("where")) if x)[:220],
+                        "k": " ".join(str(o) for o in st.get("options") or [])})
+    return out
+
+
+SEARCH_JS = """<script>
+(function () {
+  var groups = %s, q = new URLSearchParams(location.search).get("q") || "";
+  var box = document.getElementById("q"), out = document.getElementById("hits");
+  box.value = q;
+  document.querySelectorAll("form.find input").forEach(function (i) { i.value = q; });
+  function esc(s) { return String(s || "").replace(/[&<>"]/g, function (c) { return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]; }); }
+  function mark(s, terms) {
+    s = esc(s);
+    terms.forEach(function (t) { if (t) s = s.replace(new RegExp("(" + t.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&") + ")", "ig"), "<mark>$1</mark>"); });
+    return s;
+  }
+  function score(e, terms) {
+    var t = e.t.toLowerCase(), all = (e.t + " " + e.w + " " + e.x + " " + (e.k || "")).toLowerCase(), n = 0;
+    for (var i = 0; i < terms.length; i++) {
+      var w = terms[i];
+      if (all.indexOf(w) < 0) return 0;
+      n += t === w ? 100 : t.indexOf(w) === 0 ? 40 : t.indexOf(w) >= 0 ? 20 : (e.x || "").toLowerCase().indexOf(w) >= 0 ? 5 : 1;
+    }
+    return n - t.length / 100;
+  }
+  function show(index) {
+    var terms = q.toLowerCase().split(/\\s+/).filter(Boolean);
+    if (!terms.length) { out.innerHTML = "<p>Type a message, a repo, a setting or a word.</p>"; return; }
+    var by = {}, total = 0;
+    index.forEach(function (e) { var s = score(e, terms); if (s > 0) { (by[e.g] = by[e.g] || []).push([s, e]); total++; } });
+    if (!total) { out.innerHTML = "<p>Nothing found for <b>" + esc(q) + "</b>.</p>"; return; }
+    // the group with the best hit first: a message name finds Bus messages before the chapters
+    var order = groups.filter(function (g) { return by[g]; }).map(function (g) {
+      by[g].sort(function (a, b) { return b[0] - a[0]; });
+      return [by[g][0][0], g];
+    }).sort(function (a, b) { return b[0] - a[0]; }).map(function (x) { return x[1]; });
+    var html = "<p class='meta'>" + total + " found, grouped by where they are: " + order.map(function (g) {
+      return "<a href='#g-" + g.replace(/ /g, "-") + "'>" + esc(g) + " (" + by[g].length + ")</a>";
+    }).join(" · ") + "</p>";
+    order.forEach(function (g) {
+      var hits = by[g];
+      html += "<section class='hits' id='g-" + g.replace(/ /g, "-") + "'><h2>" + esc(g) + " <small>" + hits.length + "</small></h2>";
+      hits.forEach(function (h, i) {
+        var e = h[1];
+        html += "<div class='hit'" + (i >= 8 ? " hidden" : "") + "><a href='" + esc(e.u) + "' translate='no'>" + mark(e.t, terms) +
+                "</a><span class='where'>" + esc(e.w) + "</span><p>" + mark(e.x, terms) + "</p></div>";
+      });
+      if (hits.length > 8) html += "<button class='more' type='button'>Show all " + hits.length + "</button>";
+      html += "</section>";
+    });
+    out.innerHTML = html;
+    out.querySelectorAll(".more").forEach(function (b) {
+      b.onclick = function () { b.parentNode.querySelectorAll(".hit[hidden]").forEach(function (h) { h.hidden = false; }); b.remove(); };
+    });
+  }
+  fetch("search.json").then(function (r) { return r.json(); }).then(show)
+    .catch(function () { out.innerHTML = "<p>The search index couldn't be loaded.</p>"; });
+})();
+</script>"""
+
+
+def search_page():
+    return ('<h1>Search</h1><form class="bigfind" action="search.html" role="search">'
+            '<input id="q" name="q" type="search" autofocus placeholder="A message, a repo, a setting, a word…"></form>'
+            '<div id="hits"></div>' + SEARCH_JS % json.dumps(GROUPS))
+
+
 # ----------------------------------------------------------------------------- main
 
 def main():
@@ -900,6 +1023,9 @@ def main():
         write(f"bus-{slug(space)}.html", page(space, namespace_page(fam, space, msgs), "bus.html", nav, fam.made))
     write("settings.html", page("Settings and configuration", settings_page(fam), "settings.html", nav, fam.made))
     write("health.html", page("Health", health_page(fam), "health.html", nav, fam.made))
+    write("search.html", page("Search", search_page(), "search.html", nav, fam.made))
+    (SITE / "search.json").write_text(json.dumps(search_index(fam, pages), ensure_ascii=False, separators=(",", ":")),
+                                      encoding="utf-8")
 
     # every local link and picture must exist
     missing = []

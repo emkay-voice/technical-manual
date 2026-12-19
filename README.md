@@ -39,6 +39,8 @@ they say what the code says that day:
 - **Settings and configuration** – every setting a user can change, and the
   `mycroft.conf` Emkay and Emkay Home ship
 - **Health** – where the code and the descriptions don't agree
+- **Search** – one box on every page; the results are grouped by where they
+  are: chapters, components, bus messages and settings
 
 What belongs to OpenVoiceOS itself is linked, not repeated:
 [the OVOS technical manual](https://openvoiceos.github.io/ovos-technical-manual/)

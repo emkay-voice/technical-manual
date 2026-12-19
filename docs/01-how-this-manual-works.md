@@ -27,6 +27,9 @@ typed by hand except what each repo says about itself in its own files:
 Each made page says when it was made and links every message to the line of
 code it was found in, at the commit that was read.
 
+The search box at the top of the menu finds a message, a repo, a setting or a
+word in every page, and groups what it finds by where it is.
+
 ## What the code can't say
 
 A message whose name is built while the code runs (`f"ovos.peers.{kind}"`,
