@@ -263,8 +263,9 @@ def data_keys(node):
 class PyScan(ast.NodeVisitor):
     """Reads one file. Findings go into the shared `found` dict."""
 
-    def __init__(self, rel, consts, found, attrs=None):
+    def __init__(self, rel, consts, found, attrs=None, helpers=None):
         self.rel, self.consts, self.found = rel, consts, found
+        self.helpers = helpers or {}
         self.attrs = attrs or consts   # for self.X: a subclass's value in another file wins
         self.scopes = [{}]      # local names -> [strings], innermost last
         self.funcs = []         # the function names we are inside
@@ -461,6 +462,16 @@ class PyScan(ast.NodeVisitor):
                 arg = arg.args[0]
             for v in self.resolve(arg) or []:
                 self.found["intents"].setdefault(v, []).append({"file": self.rel, "line": line})
+        elif fname in self.helpers and args:
+            # self._ask("ovos.lists.get", …): a helper that sends or hears the message it is given
+            for i, what, waits in self.helpers[fname]:
+                if i < len(args) and isinstance(args[i], (ast.Constant, ast.JoinedStr, ast.Name, ast.Attribute)):
+                    vals = self.resolve(args[i]) or []
+                    for v in vals:
+                        if good(v):
+                            self.add(what, v, line=line, how=f"via {fname}()")
+                            if waits:
+                                self.add("listens", v + ".response", line=line, how=f"via {fname}()")
         elif fname == "get" and recv.endswith("settings") and args:
             for v in self.resolve(args[0]) or []:
                 self.found["settings_read"].setdefault(v, {"file": self.rel, "line": line})
@@ -479,6 +490,32 @@ class PyScan(ast.NodeVisitor):
     @staticmethod
     def handler(node):
         return "lambda" if isinstance(node, ast.Lambda) else handler_name(node)
+
+
+def helpers(trees):
+    """Functions that send or hear a message named by one of their parameters:
+    name -> [(argument index at the call, "emits" | "listens", waits for .response)]."""
+    out = {}
+    for tree in trees:
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            params = [a.arg for a in fn.args.args]
+            shift = 1 if params[:1] in (["self"], ["cls"]) else 0
+            waits = any(isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "wait_for_response"
+                        for n in ast.walk(fn))
+            for n in ast.walk(fn):
+                if not (isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Name)
+                        and n.args[0].id in params):
+                    continue
+                name = getattr(n.func, "id", None) or getattr(n.func, "attr", None)
+                kind = ("emits" if name in ("Message", "forward", "reply") else
+                        "listens" if name in ("on", "once", "add_event", "wait_for_message") else None)
+                if kind:
+                    i = params.index(n.args[0].id) - shift
+                    if i >= 0:
+                        out.setdefault(fn.name, []).append((i, kind, waits and kind == "emits"))
+    return out
 
 
 def scan_python(path):
@@ -500,6 +537,7 @@ def scan_python(path):
                     first = re.split(r"(?<=[.!?])\s|\n\s*\n", doc.strip(), maxsplit=1)[0]
                     found["func_docs"].setdefault(n.name, " ".join(first.split()))
     per_file = {f: constants([tree])[0] for f, tree in trees}
+    helps = helpers(t for _, t in trees)
     for f, tree in trees:
         # a module constant defined in this file wins over one of the same name elsewhere;
         # self.X set here and in another file (a subclass's BUS = "ludo") takes the other file's
@@ -510,7 +548,7 @@ def scan_python(path):
                 for k, v in c.items():
                     others.setdefault(k, []).extend(x for x in v if x not in others.get(k, []))
         attrs = {**consts, **local, **{k: v for k, v in others.items() if k in local}}
-        PyScan(os.path.relpath(f, path), {**consts, **local}, found, attrs).visit(tree)
+        PyScan(os.path.relpath(f, path), {**consts, **local}, found, attrs, helps).visit(tree)
     # message.response() inside a handler answers the message(s) that handler listens to
     # pairs whose first is a whole message name ("ovos.home.get"), not a part ("stop" in a loop)
     pairs = {h: {m for m in msgs if good(m) and ("." in m or ":" in m)} for h, msgs in pairs.items()}
