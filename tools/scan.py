@@ -25,8 +25,10 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import time
 
 import yaml
 
@@ -35,8 +37,12 @@ try:
 except ModuleNotFoundError:  # Python < 3.11
     import tomli as tomllib
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+#: the project the manual is made for: this repo (the Emkay technical manual), or another one's
+#: folder in MANUAL_ROOT (OVOS Atlas keeps its sources.yaml, site.yaml and docs/ there and uses these tools)
+ROOT = os.environ.get("MANUAL_ROOT") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCES = yaml.safe_load(open(os.path.join(ROOT, "sources.yaml"), encoding="utf-8"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import spec  # noqa: E402  (tools/spec.py: OpenVoiceOS' message spec, read as bus.yaml)
 
 #: folders never read: tests, built and vendored code
 SKIP_DIRS = {"test", "tests", "node_modules", "build", "dist", "site", ".git", "__pycache__",
@@ -53,8 +59,12 @@ def sh(*cmd, cwd=None):
 def org_repos(org):
     """Every repo of an org that isn't archived: (name, description, topics, default branch)."""
     out = sh("gh", "repo", "list", org, "--limit", "1000", "--json",
-             "name,isArchived,description,repositoryTopics,defaultBranchRef")
+             "name,isArchived,description,repositoryTopics,defaultBranchRef,diskUsage")
+    limit = SOURCES.get("max_mb")
     for r in json.loads(out or "[]"):
+        if limit and (r.get("diskUsage") or 0) > limit * 1024:
+            print(f"× {org}/{r['name']} left out: {(r['diskUsage'] or 0) // 1024} MB (max_mb: {limit})", file=sys.stderr)
+            continue
         if not r["isArchived"]:
             yield {"name": r["name"], "full": f"{org}/{r['name']}", "about": r.get("description") or "",
                    "topics": sorted(t["name"] for t in (r.get("repositoryTopics") or [])),
@@ -80,7 +90,13 @@ def fetch(full, base):
         sh("git", "reset", "-q", "--hard", "FETCH_HEAD", cwd=path)
         sh("git", "clean", "-qfdx", cwd=path)
     else:
-        sh("git", "clone", "-q", "--depth", "1", f"https://github.com/{full}.git", path)
+        # with many at once GitHub now and then drops one: try again a little later
+        for wait in (0, 5, 20):
+            time.sleep(wait)
+            shutil.rmtree(path, ignore_errors=True)
+            sh("git", "clone", "-q", "--depth", "1", f"https://github.com/{full}.git", path)
+            if os.path.isdir(os.path.join(path, ".git")):
+                break
     return path
 
 
@@ -896,6 +912,8 @@ def config_files(path):
 
 def scan(repo, path):
     rel_head = sh("git", "log", "-1", "--format=%H %cs", cwd=path).split()
+    if not repo.get("branch"):
+        repo = {**repo, "branch": sh("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=path) or "main"}
     found, py_files = scan_python(path)
     js_files = scan_js(path, found)
     scan_prefixes(path, found)
@@ -922,13 +940,38 @@ def scan(repo, path):
     }
 
 
+def klondike_repos(url, have):
+    """The repos OVOS Klondike Mercantile lists (its docs/skills.json), not archived and not read already."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url, timeout=60) as f:
+            items = json.load(f)
+    except (OSError, ValueError) as e:
+        print(f"Klondike's list can't be read: {e}", file=sys.stderr)
+        return []
+    out, seen = [], set(have)
+    for x in items:
+        src = (x.get("source") or "").rstrip("/")
+        if x.get("archived") or "github.com/" not in src:
+            continue
+        full = "/".join(src.split("github.com/")[1].split("/")[:2])
+        if full.lower() in seen:
+            continue
+        seen.add(full.lower())
+        out.append({"name": full.split("/")[1], "full": full, "about": x.get("description") or "",
+                    "topics": sorted(x.get("tags") or []), "branch": None, "family": full.split("/")[0],
+                    "klondike": x.get("id")})
+    return out
+
+
 def sources():
-    """The repos to read, from sources.yaml: whole orgs (minus skip) and extra repos."""
+    """The repos to read, from sources.yaml: whole orgs (minus skip), extra repos and Klondike's list."""
     out = []
+    skip = set(SOURCES.get("skip", []))
     for org in SOURCES.get("orgs", []):
         for r in org_repos(org):
-            if r["name"] not in SOURCES.get("skip", []):
-                r["family"] = "emkay-voice"
+            if r["name"] not in skip and r["full"] not in skip:
+                r["family"] = org
                 out.append(r)
     for extra in SOURCES.get("extra", []):
         r = repo_info(extra["repo"])
@@ -936,7 +979,41 @@ def sources():
             r["family"] = "extra"
             r["why"] = extra.get("why")
             out.append(r)
+    if SOURCES.get("klondike"):
+        have = {r["full"].lower() for r in out}
+        out += [r for r in klondike_repos(SOURCES["klondike"], have) if r["full"] not in skip]
+    # two owners' repos of one name: the later ones get owner--name, so every page has its own name
+    names = {}
+    for r in out:
+        if r["name"].lower() in names:
+            r["name"] = f'{r["full"].split("/")[0]}--{r["name"]}'
+        names[r["name"].lower()] = r
     return out
+
+
+def message_spec(repos, base):
+    """OpenVoiceOS' message spec (sources.yaml: spec), read page by page as bus.yaml: a repo with a page
+    gets it as its description when it has no docs/bus.yaml of its own (its own wins, message by message).
+    Returns {page: doc} for every page, so a message any page describes has a description."""
+    conf = SOURCES.get("spec")
+    if not conf:
+        return {}
+    path = fetch(conf["repo"], base)
+    pages = {}
+    for f in sorted(glob.glob(os.path.join(path, "docs", "*.md"))):
+        doc = spec.parse(f)
+        if doc["emits"] or doc["listens"]:
+            pages[os.path.basename(f)] = doc
+    by_name = {r["name"]: r for r in repos}
+    for page, repo in (conf.get("pages") or {}).items():
+        r = by_name.get(repo)
+        if not r or page not in pages:
+            continue
+        own = r.get("busdoc") if r.get("busdoc") and not r["busdoc"].get("error") else None
+        doc = {side: {**pages[page][side], **((own or {}).get(side) or {})} for side in ("emits", "listens")}
+        r["busdoc"] = {**(own or {}), **doc}
+        r["busdoc_from"] = {"page": page, "url": f'{conf.get("site", "")}{page[:-3]}/', "own": bool(own)}
+    return pages
 
 
 LOCALIZE_REPOS = "https://openvoiceos.github.io/ovos-localize/data/repos.json"
@@ -961,6 +1038,7 @@ def main():
     ap.add_argument("--only", nargs="*", help="only these repo names")
     ap.add_argument("--local", nargs="*", help="read these checkouts as they are")
     ap.add_argument("--out", default=os.path.join(ROOT, "data", "catalog.json"))
+    ap.add_argument("--jobs", type=int, default=8, help="repos fetched at once")
     args = ap.parse_args()
     os.makedirs(args.dir, exist_ok=True)
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
@@ -975,12 +1053,19 @@ def main():
                  "family": "extra" if not full.startswith("emkay-voice/") else "emkay-voice"}
             repos.append(scan(r, p) | {"path": p})
     else:
-        for r in sources():
-            if args.only and r["name"] not in args.only:
+        from concurrent.futures import ThreadPoolExecutor
+        todo = [r for r in sources() if not args.only or r["name"] in args.only]
+        with ThreadPoolExecutor(args.jobs) as pool:
+            paths = list(pool.map(lambda r: fetch(r["full"], args.dir), todo))
+        for r, path in zip(todo, paths):
+            if not os.path.isdir(os.path.join(path, ".git")):
+                print("× can't be fetched:", r["full"], file=sys.stderr)
                 continue
             print("·", r["full"], file=sys.stderr)
-            path = fetch(r["full"], args.dir)
-            repos.append(scan(r, path) | {"path": path})
+            try:
+                repos.append(scan(r, path) | {"path": path})
+            except Exception as e:  # one odd repo mustn't stop the rest
+                print(f"× {r['full']} can't be read: {e!r}", file=sys.stderr)
 
     # the repos OpenVoiceOS' OVOS Localize translates (its own list): a component page links there
     on_localize = localize_repos()
@@ -988,8 +1073,11 @@ def main():
         if r["full"].lower() in on_localize:
             r["localize"] = on_localize[r["full"].lower()]
 
+    pages = message_spec(repos, args.dir)
     catalog = {"made": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
                "repos": sorted(repos, key=lambda r: r["name"].lower())}
+    if pages:
+        catalog["spec"] = pages
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(catalog, f, ensure_ascii=False, indent=1, default=list)
     n_msgs = len({m for r in repos for m in list(r["emits"]) + list(r["listens"])})

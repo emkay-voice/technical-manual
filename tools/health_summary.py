@@ -16,9 +16,9 @@ def main():
     items = build.health(fam)
     uses = sum(1 for r in fam.repos.values() if r["emits"] or r["listens"] or r["dynamic"])
     documented = sum(1 for r in fam.repos.values() if r.get("busdoc") and not r["busdoc"].get("error"))
-    print(f"## The technical manual, {fam.made}\n")
+    print(f"## {build.S['title']}, {fam.made}\n")
     print(f"{len(fam.repos)} repos, {len(fam.msgs)} bus messages. "
-          f"{documented} of the {uses} repos that use the bus have docs/bus.yaml.\n")
+          f"{documented} of the {uses} repos that use the bus are described ({build.S['doc']}).\n")
     print("| Finding | Repos |\n|---|---|")
     for what, n in Counter(h["what"] for h in items).most_common():
         print(f"| {what} | {n} |")
