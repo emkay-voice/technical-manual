@@ -788,7 +788,9 @@ def health(fam):
         for side, label in (("emits", "sent"), ("listens", "heard")):
             code = set(r[side])
             documented = set(doc.get(side) or {})
-            add(name, f"{label} in the code, not in docs/bus.yaml", sorted(code - documented))
+            add(name, f"{label} in the code, not in docs/bus.yaml",
+                sorted(c for c in code - documented
+                       if not any(pattern(d) and pattern(d).match(c) for d in documented)))
             suffixes = set(r.get("listens_suffix") or {}) if side == "listens" else set()
             gone = sorted(m for m in documented - code
                           if not any(pattern(c) and pattern(c).match(m) for c in code)
