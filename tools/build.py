@@ -454,7 +454,8 @@ def peek_data(fam):
     """The family in one file (family.json): every bus message, component and setting, in short – what the
     pop-ups say, and what Emkay Terminal's explain, Emkay Code and Emkay's x-ray bring along to use offline.
     m: message -> d (what it does), s (sent by), h (heard by), k (data keys), o (OVOS' own), u (its page)
-    c: component -> f (owner/repo), d, k (kind), v (version), p (package), i (icon), n (messages), l (languages)
+    c: component -> f (owner/repo), d, k (kind), v (version), p (package), i (icon), n (messages), l (languages),
+       e (what you can say to it, in English)
     s: component/setting -> l (label), h (hint), t (type), v (default), o (choices), w (stored in)"""
     msgs = {}
     for m in fam.msgs:
@@ -468,7 +469,8 @@ def peek_data(fam):
         comps[name] = {"f": r["full"], "d": p.get("summary") or r.get("about") or "", "k": p.get("kind") or "app / tool",
                        "v": p.get("version") or "", "p": p.get("package") or "",
                        "i": f'images/repos/{name}{Path(r["icon"]).suffix}' if r.get("icon") else "",
-                       "n": len(set(r["emits"]) | set(r["listens"])), "l": len(r["locale"]["languages"])}
+                       "n": len(set(r["emits"]) | set(r["listens"])), "l": len(r["locale"]["languages"]),
+                       "e": r["locale"].get("examples") or []}
         for st in r["settings"]:
             sets[f'{name}/{st["name"]}'] = {"l": st.get("label") or "", "h": st.get("hint") or "", "t": st.get("type") or "",
                                             "v": st.get("default"), "o": (st.get("options") or [])[:12],

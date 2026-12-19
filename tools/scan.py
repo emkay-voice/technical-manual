@@ -808,6 +808,7 @@ def settingsmeta(path):
 
 def locale(path):
     langs, intents, vocs, dialogs = set(), {}, set(), set()
+    examples = []
     for loc in files_named(path, "locale"):
         if not os.path.isdir(loc):
             continue
@@ -824,8 +825,14 @@ def locale(path):
                     vocs.add(base)
                 elif ext == ".dialog":
                     dialogs.add(base)
+                elif base + ext == "skill.json" and d.lower() == "en-us" and not examples:
+                    # what you can say to it, in English: the store's and the manual's examples
+                    try:
+                        examples = [str(e) for e in (json.loads(read(f) or "{}").get("examples") or [])][:4]
+                    except ValueError:
+                        pass
     return {"languages": sorted(langs), "intent_files": {k: sorted(v) for k, v in sorted(intents.items())},
-            "vocs": len(vocs), "dialogs": len(dialogs)}
+            "vocs": len(vocs), "dialogs": len(dialogs), "examples": examples}
 
 
 def busdoc(path):

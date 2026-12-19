@@ -100,7 +100,7 @@ made every night with the pages:
 |---|---|
 | `made` | when it was made |
 | `m` | message → `d` what it does, `s` sent by, `h` heard by, `k` data keys, `o` OVOS' own, `u` its page |
-| `c` | component → `f` owner/repo, `d` what it is, `k` kind, `v` version, `p` package, `n` messages, `l` languages |
+| `c` | component → `f` owner/repo, `d` what it is, `k` kind, `v` version, `p` package, `n` messages, `l` languages, `e` what you can say to it |
 | `s` | `component/setting` → `l` label, `h` hint, `t` type, `v` default, `o` choices, `w` where it is stored |
 
 The pop-ups on these pages read it, and Emkay Terminal's `explain` brings a
