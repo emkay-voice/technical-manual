@@ -50,18 +50,20 @@ def table_rows(path):
             m = re.fullmatch(r"`([^`]+)`(?:\s*/\s*`[^`]+`)*", cells[0])
             if not m or not scan.good(m.group(1)):
                 continue
-            data, text, reply = "", "", ""
+            data, text, reply, group = "", "", "", ""
             for h, c in zip(head[1:], cells[1:]):
                 if c in ("", "–", "-"):
                     continue
                 if h.startswith("data"):
                     data = c
+                elif h.startswith("group") and c in ("read", "control", "admin"):
+                    group = c
                 elif h.startswith("respon") or h.startswith("answer") or h.startswith("reply"):
                     reply = c
                 else:
                     text = (text + "; " if text else "") + c
             for name in re.findall(r"`([^`]+)`", cells[0]):
-                rows.setdefault(name, (data, text, reply))
+                rows.setdefault(name, (data, text, reply, group))
     return rows
 
 
@@ -85,7 +87,7 @@ def from_code(recs, docs, side, handlers=()):
 
 
 def entry(name, found, rows, side, docs=None, handlers=None):
-    data, text, reply = rows.get(name, ("", "", ""))
+    data, text, reply, group = rows.get(name, ("", "", "", ""))
     text = text or clean(from_code(found.get(name, []), docs or {}, side, (handlers or {}).get(name, ())))
     keys = sorted({k for r in found.get(name, []) for k in (r.get("data") or [])})
     e = {("when" if side == "emits" else "does"): clean(text) or "TODO"}
@@ -95,6 +97,8 @@ def entry(name, found, rows, side, docs=None, handlers=None):
         e["data"] = {k: "TODO" for k in keys}
     if reply and side == "listens":
         e["reply"] = clean(reply)
+    if group:
+        e["group"] = group
     return e
 
 
