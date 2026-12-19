@@ -789,8 +789,11 @@ def health(fam):
             code = set(r[side])
             documented = set(doc.get(side) or {})
             add(name, f"{label} in the code, not in docs/bus.yaml", sorted(code - documented))
+            suffixes = set(r.get("listens_suffix") or {}) if side == "listens" else set()
             gone = sorted(m for m in documented - code
-                          if not any(pattern(c) and pattern(c).match(m) for c in code))
+                          if not any(pattern(c) and pattern(c).match(m) for c in code)
+                          and not (pattern(m) and any(pattern(m).match(c) for c in code))
+                          and not any(m.endswith("." + x) for x in suffixes))
             add(name, f"in docs/bus.yaml as {label}, not seen in the code" +
                 (" (the code also builds names while running – check them)" if r["dynamic"] else ""),
                 gone, "note" if r["dynamic"] else "warn")
