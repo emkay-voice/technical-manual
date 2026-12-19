@@ -352,6 +352,12 @@ class PyScan(ast.NodeVisitor):
     visit_AsyncFunctionDef = visit_FunctionDef
 
     def visit_Assign(self, node):
+        # on = self.bus.on: a call to on(...) later is a listener
+        v = node.value
+        if isinstance(v, ast.Attribute) and v.attr in ("on", "once") and "bus" in ast.unparse(v.value):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    self.scopes[-1]["\0alias:" + t.id] = True
         vals = self.resolve(node.value)
         for t in node.targets:
             if isinstance(t, ast.Name) and vals and len(self.scopes) > 1:
@@ -416,7 +422,8 @@ class PyScan(ast.NodeVisitor):
         elif fname == "add_event" and first is not None:
             handler = args[1] if len(args) > 1 else kw.get("handler")
             self.names(first, line, "add_event", "listens", handler=self.handler(handler))
-        elif fname in ("on", "once") and ("bus" in recv or isinstance(f, ast.Name)) and first is not None:
+        elif fname in ("on", "once") and first is not None and (
+                "bus" in recv or (isinstance(f, ast.Name) and self.lookup("\0alias:" + f.id))):
             handler = args[1] if len(args) > 1 else None
             self.names(first, line, f"bus.{fname}", "listens", handler=self.handler(handler))
         elif fname == "wait_for_response":
