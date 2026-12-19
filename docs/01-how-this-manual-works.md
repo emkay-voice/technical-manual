@@ -26,7 +26,8 @@ typed by hand except what each repo says about itself in its own files:
 | configuration shipped | `mycroft.conf` files in the repo |
 
 Each made page says when it was made and links every message to the line of
-code it was found in, at the commit that was read.
+code it was found in, at the commit that was read. Hold the mouse over such a link and
+the lines around it show, as in an editor – read from that commit, when you ask.
 
 The search box at the top of the menu finds a message, a repo, a setting or a
 word in every page, and groups what it finds by where it is.

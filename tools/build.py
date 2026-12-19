@@ -214,6 +214,95 @@ MADE = [("components.html", "Components"), ("bus.html", "Bus messages"),
         ("settings.html", "Settings and configuration"), ("health.html", "Health")]
 
 
+# A peek at the code: holding the mouse over a link to a line of code shows that part of the file, as an
+# editor does – fetched when asked, from the commit the page was made from (raw.githubusercontent.com allows it)
+CSS += """
+.peek { position:fixed; z-index:50; width:min(640px, 92vw); background:var(--code); border:1px solid var(--line);
+        border-radius:10px; box-shadow:0 12px 40px rgba(0,0,0,.55); font-size:13px; overflow:hidden; }
+.peek .head { padding:6px 12px; color:var(--muted); border-bottom:1px solid var(--line); background:var(--card);
+              font-family:ui-monospace,SFMono-Regular,Menlo,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.peek pre { margin:0; padding:8px 0; max-height:320px; overflow:auto; background:none; border:0; border-radius:0; }
+.peek .ln { display:block; padding:0 12px; white-space:pre; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; line-height:1.5; }
+.peek .ln i { display:inline-block; width:3.2em; color:#4a5566; font-style:normal; user-select:none; }
+.peek .ln.at { background:rgba(34,167,240,.14); box-shadow:inset 3px 0 0 var(--accent); }
+.peek .k { color:#c792ea; } .peek .s { color:#c3e88d; } .peek .c { color:#5f6f84; font-style:italic; } .peek .n { color:#f78c6c; }
+.peek .wait { padding:10px 12px; color:var(--muted); }
+"""
+
+PEEK_JS = """<script>
+(function () {
+  if (!window.matchMedia || !matchMedia("(hover: hover)").matches) return;   // a phone taps through to GitHub
+  var RE = /^https:\\/\\/github\\.com\\/([^/]+\\/[^/]+)\\/blob\\/([^/]+)\\/([^#]+)#L(\\d+)$/;
+  var files = {}, box = null, showT = 0, hideT = 0, current = null;
+  var KW = /\\b(def|class|return|if|elif|else|for|while|in|not|and|or|import|from|as|with|try|except|finally|raise|yield|lambda|pass|break|continue|async|await|None|True|False|self|function|const|let|var|new|this|null|undefined|true|false|export|default|case|switch|typeof|of)\\b/;
+  function esc(t) { return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+  function paint(line, py) {
+    // strings, comments, numbers and keywords – enough to read it as code
+    var re = py ? /("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|#.*$|\\b\\d+(?:\\.\\d+)?\\b|\\b[A-Za-z_]\\w*\\b)/g
+                : /("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|`(?:[^`\\\\]|\\\\.)*`|\\/\\/.*$|\\b\\d+(?:\\.\\d+)?\\b|\\b[A-Za-z_$][\\w$]*\\b)/g;
+    var out = "", last = 0, m;
+    while ((m = re.exec(line))) {
+      var t = m[0], cls = "";
+      if (t[0] === '"' || t[0] === "'" || t[0] === "`") cls = "s";
+      else if (t[0] === "#" || t.slice(0, 2) === "//") cls = "c";
+      else if (/^\\d/.test(t)) cls = "n";
+      else if (KW.test(t) && t.length === (t.match(KW) || [""])[0].length) cls = "k";
+      out += esc(line.slice(last, m.index)) + (cls ? '<span class="' + cls + '">' + esc(t) + "</span>" : esc(t));
+      last = m.index + t.length;
+    }
+    return out + esc(line.slice(last));
+  }
+  function load(url) {
+    if (!files[url]) files[url] = fetch(url).then(function (r) {
+      if (!r.ok) throw new Error(r.status); return r.text();
+    }).then(function (t) { return t.split("\\n"); });
+    return files[url];
+  }
+  function place(a) {
+    var r = a.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
+    var x = Math.min(Math.max(8, r.left), innerWidth - w - 8);
+    var y = r.bottom + 6 + h > innerHeight ? Math.max(8, r.top - h - 6) : r.bottom + 6;
+    box.style.left = x + "px"; box.style.top = y + "px";
+  }
+  function hide() { if (box) { box.remove(); box = null; current = null; } }
+  function show(a) {
+    var m = RE.exec(a.href); if (!m) return;
+    var at = +m[4], path = decodeURIComponent(m[3]), py = /\\.py$/.test(path);
+    hide(); current = a;
+    box = document.createElement("div"); box.className = "peek";
+    box.innerHTML = '<div class="head">' + esc(m[1] + " · " + path + ":" + at) + '</div><div class="wait">Reading the code…</div>';
+    box.addEventListener("mouseenter", function () { clearTimeout(hideT); });
+    box.addEventListener("mouseleave", function () { hideT = setTimeout(hide, 250); });
+    document.body.appendChild(box); place(a);
+    load("https://raw.githubusercontent.com/" + m[1] + "/" + m[2] + "/" + m[3]).then(function (lines) {
+      if (current !== a || !box) return;
+      var from = Math.max(1, at - 4), to = Math.min(lines.length, at + 8), html = "";
+      for (var i = from; i <= to; i++)
+        html += '<span class="ln' + (i === at ? " at" : "") + '"><i>' + i + "</i>" + paint(lines[i - 1] || "", py) + "</span>";
+      box.querySelector(".wait").outerHTML = "<pre>" + html + "</pre>";
+      place(a);
+    }).catch(function () {
+      if (current === a && box) box.querySelector(".wait").textContent = "The code can't be read from here – the link opens it on GitHub.";
+    });
+  }
+  document.addEventListener("mouseover", function (e) {
+    var a = e.target.closest && e.target.closest("a[href*='/blob/'][href*='#L']");
+    if (!a || a === current) { if (a) clearTimeout(hideT); return; }
+    clearTimeout(showT); clearTimeout(hideT);
+    showT = setTimeout(function () { show(a); }, 350);
+  });
+  document.addEventListener("mouseout", function (e) {
+    var a = e.target.closest && e.target.closest("a[href*='/blob/'][href*='#L']");
+    if (!a) return;
+    clearTimeout(showT);
+    if (a === current) hideT = setTimeout(hide, 250);
+  });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") hide(); });
+  addEventListener("scroll", hide, { passive: true });
+})();
+</script>"""
+
+
 def page(title, body, here, nav, made_on=None, prev=None, nxt=None):
     def item(name, t):
         cls = ' class="here"' if name == here else ""
@@ -255,6 +344,7 @@ def page(title, body, here, nav, made_on=None, prev=None, nxt=None):
 </main>
 </div>
 {NOTE_JS % json.dumps(LANG_NOTE, ensure_ascii=False)}
+{PEEK_JS}
 </body>
 </html>
 """
