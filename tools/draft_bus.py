@@ -67,11 +67,17 @@ def table_rows(path):
     return rows
 
 
+#: names that keep their capital at the start of a line
+PROPER = ("Emkay", "OVOS", "OpenVoiceOS", "Home Assistant", "My Emkay", "Day Plan", "Planlagt", "Guardian",
+          "Blocks", "HiveMind", "Music Assistant", "Mycroft", "OCP", "Piper", "Whisper", "GitHub")
+
+
 def clean(text):
     text = re.sub(r"\s+", " ", re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text.replace("`", ""))).strip()
     text = text.replace(" - ", " – ").rstrip(".")
     # a line, not a sentence: "Answer a search" -> "answer a search" (names and acronyms kept)
-    if text[:1].isupper() and not text[:2].isupper() and not re.match(r"[A-Z][a-z]+[A-Z]", text):
+    if text[:1].isupper() and not text[:2].isupper() and not re.match(r"[A-Z][a-z]+[A-Z]", text) \
+            and not re.match(r"[A-Z][\w']*\s+[A-Z]", text) and not text.startswith(PROPER):
         text = text[0].lower() + text[1:]
     return text
 
