@@ -90,6 +90,22 @@ A message heard by its prefix – code that takes every
 `handlers[PREFIX + "get"]`) – counts as heard when the code has that prefix
 as a string.
 
+## The data, for other tools
+
+Everything the made pages know about the messages, the components and the
+settings is also one file, `https://emkay.ai/technical-manual/family.json`,
+made every night with the pages:
+
+| Key | What |
+|---|---|
+| `made` | when it was made |
+| `m` | message → `d` what it does, `s` sent by, `h` heard by, `k` data keys, `o` OVOS' own, `u` its page |
+| `c` | component → `f` owner/repo, `d` what it is, `k` kind, `v` version, `p` package, `n` messages, `l` languages |
+| `s` | `component/setting` → `l` label, `h` hint, `t` type, `v` default, `o` choices, `w` where it is stored |
+
+The pop-ups on these pages read it, and Emkay Terminal's `explain` brings a
+copy along, so it works without a network.
+
 ## An issue in the repo
 
 Every night the findings to fix (the table's first five kinds; the last

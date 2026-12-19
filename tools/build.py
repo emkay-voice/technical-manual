@@ -261,7 +261,7 @@ PEEK_JS = r"""<script>
 
   function esc(t) { return String(t == null ? "" : t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
   function once(key, make) { return cache[key] || (cache[key] = make()); }
-  function peekData() { return data || (data = fetch("peek.json").then(function (r) { return r.json(); })); }
+  function peekData() { return data || (data = fetch("family.json").then(function (r) { return r.json(); })); }
   function when(iso) { try { return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }); } catch (e) { return iso; } }
 
   // GitHub lets a browser that isn't logged in ask 60 times an hour: say so when it is used up
@@ -451,7 +451,11 @@ PEEK_JS = r"""<script>
 
 
 def peek_data(fam):
-    """What the pop-ups say about a message, a component and a setting (peek.json)."""
+    """The family in one file (family.json): every bus message, component and setting, in short – what the
+    pop-ups say, and what Emkay Terminal's explain, Emkay Code and Emkay's x-ray bring along to use offline.
+    m: message -> d (what it does), s (sent by), h (heard by), k (data keys), o (OVOS' own), u (its page)
+    c: component -> f (owner/repo), d, k (kind), v (version), p (package), i (icon), n (messages), l (languages)
+    s: component/setting -> l (label), h (hint), t (type), v (default), o (choices), w (stored in)"""
     msgs = {}
     for m in fam.msgs:
         keys, documented = fam.data(m)
@@ -469,7 +473,7 @@ def peek_data(fam):
             sets[f'{name}/{st["name"]}'] = {"l": st.get("label") or "", "h": st.get("hint") or "", "t": st.get("type") or "",
                                             "v": st.get("default"), "o": (st.get("options") or [])[:12],
                                             "w": st.get("where") or ""}
-    return {"m": msgs, "c": comps, "s": sets}
+    return {"made": fam.made, "site": "https://emkay.ai/technical-manual/", "m": msgs, "c": comps, "s": sets}
 
 
 def page(title, body, here, nav, made_on=None, prev=None, nxt=None):
@@ -1308,7 +1312,7 @@ def main():
     write("settings.html", page("Settings and configuration", settings_page(fam), "settings.html", nav, fam.made))
     write("health.html", page("Health", health_page(fam), "health.html", nav, fam.made))
     write("search.html", page("Search", search_page(), "search.html", nav, fam.made))
-    (SITE / "peek.json").write_text(json.dumps(peek_data(fam), ensure_ascii=False, separators=(",", ":"), default=str),
+    (SITE / "family.json").write_text(json.dumps(peek_data(fam), ensure_ascii=False, separators=(",", ":"), default=str),
                                     encoding="utf-8")
     (SITE / "search.json").write_text(json.dumps(search_index(fam, pages), ensure_ascii=False, separators=(",", ":")),
                                       encoding="utf-8")
