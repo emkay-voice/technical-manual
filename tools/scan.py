@@ -263,12 +263,14 @@ def data_keys(node):
 class PyScan(ast.NodeVisitor):
     """Reads one file. Findings go into the shared `found` dict."""
 
-    def __init__(self, rel, consts, found, attrs=None, helpers=None):
+    def __init__(self, rel, consts, found, attrs=None, helpers=None, returns=None):
         self.rel, self.consts, self.found = rel, consts, found
         self.helpers = helpers or {}
         self.attrs = attrs or consts   # for self.X: a subclass's value in another file wins
+        self.returns = returns if returns is not None else {}   # what self._x() returns (names), repo-wide
         self.scopes = [{}]      # local names -> [strings], innermost last
         self.funcs = []         # the function names we are inside
+        self.classes = []       # the class names we are inside
         self.calls = []         # the calls we are inside the arguments of
 
     # -- resolving a name expression to the strings it can be
@@ -300,8 +302,9 @@ class PyScan(ast.NodeVisitor):
             return out or None
         if isinstance(node, ast.Dict):
             out = []
-            for k in node.keys:
-                out += (self.resolve(k) or []) if k is not None else []
+            for k, v in zip(node.keys, node.values):
+                # {**self._kiosk_handlers(), …}: the keys of the dict unpacked
+                out += (self.resolve(k) or []) if k is not None else (self.resolve(v) or [])
             return out or None
         if isinstance(node, ast.JoinedStr):
             parts = [[""]]
@@ -312,6 +315,46 @@ class PyScan(ast.NodeVisitor):
                     r = self.resolve(v.value)
                     parts.append(r[:60] if r else ["{" + ast.unparse(v.value) + "}"])
             return self.combine(parts)
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)) and len(node.generators) == 1:
+            # (PREFIX + t for t in TOPICS), {t: handler for t in TOPICS}: each name, made
+            gen = node.generators[0]
+            vals = self.resolve(gen.iter)
+            if not vals or not isinstance(gen.target, ast.Name):
+                return None
+            out = []
+            for v in vals[:60]:
+                self.scopes.append({gen.target.id: [v]})
+                try:
+                    out += self.resolve(node.key if isinstance(node, ast.DictComp) else node.elt) or []
+                finally:
+                    self.scopes.pop()
+            return out or None
+        if isinstance(node, ast.Call) and not node.args and isinstance(node.func, ast.Attribute) \
+                and node.func.attr in self.returns:
+            # self._handlers(): what that method returns (a mixin's {topic: handler} in another file)
+            return self.returns[node.func.attr]
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("tuple", "list", "set", "sorted", "frozenset") \
+                and len(node.args) == 1:
+            return self.resolve(node.args[0])
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Call) \
+                and isinstance(node.value.func, ast.Attribute) and node.value.func.attr in ("split", "rsplit") \
+                and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, int) \
+                and all(isinstance(a, ast.Constant) for a in node.value.args):
+            # t.rsplit(".", 1)[1]: the last part of a name we know
+            vals = self.resolve(node.value.func.value)
+            if not vals or any("{" in v for v in vals):
+                return None
+            args = [a.value for a in node.value.args]
+            try:
+                return [getattr(v, node.value.func.attr)(*args)[node.slice.value] for v in vals]
+            except (IndexError, TypeError, ValueError):
+                return None
+        seq = (ast.Tuple, ast.List)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and (
+                isinstance(node.left, seq) or isinstance(node.right, seq) or
+                any(isinstance(x, ast.Call) and getattr(x.func, "id", None) in ("tuple", "list") for x in (node.left, node.right))):
+            # TOPICS + tuple(…): one list after the other, not strings joined
+            return (self.resolve(node.left) or []) + (self.resolve(node.right) or []) or None
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             a = self.resolve(node.left) or ["{" + ast.unparse(node.left) + "}"]
             b = self.resolve(node.right) or ["{" + ast.unparse(node.right) + "}"]
@@ -378,6 +421,28 @@ class PyScan(ast.NodeVisitor):
                 self.scopes[-1][t.id] = vals
         self.generic_visit(node)
 
+    def visit_ClassDef(self, node):
+        self.classes.append(node.name)
+        self.generic_visit(node)
+        self.classes.pop()
+
+    def visit_Match(self, node):
+        """match msg_type: case "speak": … – the cases are messages heard (as JS' case "x.y":)."""
+        subject = ast.unparse(node.subject)
+        if re.search(r"(^|[._])(msg_type|message_type|type)$", subject):
+            for case in node.cases:
+                pats = case.pattern.patterns if isinstance(case.pattern, ast.MatchOr) else [case.pattern]
+                for pat in pats:
+                    if isinstance(pat, ast.MatchValue):
+                        self.names(pat.value, pat.value.lineno, "match", "listens",
+                                   handler=self.funcs[-1] if self.funcs else None)
+        self.generic_visit(node)
+
+    def device_bus(self, recv):
+        """A device object that is one device's bus (ha-ovos-integration's OvosDevice): device.send(type, data)."""
+        last = recv.split(".")[-1].lower()
+        return last == "device" or (recv == "self" and bool(self.classes) and self.classes[-1].endswith("Device"))
+
     def visit_For(self, node):
         it = node.iter
         # for k, v in X.items(): k is X's keys
@@ -430,6 +495,12 @@ class PyScan(ast.NodeVisitor):
             # a bus wrapper's send(type, data) (Emkay Terminal's host.bus())
             data = args[1] if len(args) > 1 else kw.get("data")
             self.names(first, line, "bus.send", "emits", data=data_keys(data))
+        elif fname in ("send", "request") and first is not None and self.device_bus(recv):
+            data = args[1] if len(args) > 1 else kw.get("data")
+            self.names(first, line, "device.send", "emits", data=data_keys(data))
+        elif fname == "listen" and first is not None and self.device_bus(recv):
+            handler = args[1] if len(args) > 1 else None
+            self.names(first, line, "device.listen", "listens", handler=self.handler(handler))
         elif fname in ("forward", "reply") and first is not None:
             data = args[1] if len(args) > 1 else kw.get("data")
             self.names(first, line, fname, "emits", data=data_keys(data))
@@ -542,7 +613,8 @@ def scan_python(path):
                     found["func_docs"].setdefault(n.name, " ".join(first.split()))
     per_file = {f: constants([tree])[0] for f, tree in trees}
     helps = helpers(t for _, t in trees)
-    for f, tree in trees:
+
+    def file_attrs(f):
         # a module constant defined in this file wins over one of the same name elsewhere;
         # self.X set here and in another file (a subclass's BUS = "ludo") takes the other file's
         local = per_file[f]
@@ -551,8 +623,32 @@ def scan_python(path):
             if g != f:
                 for k, v in c.items():
                     others.setdefault(k, []).extend(x for x in v if x not in others.get(k, []))
-        attrs = {**consts, **local, **{k: v for k, v in others.items() if k in local}}
-        PyScan(os.path.relpath(f, path), {**consts, **local}, found, attrs, helps).visit(tree)
+        return {**consts, **local}, {**consts, **local, **{k: v for k, v in others.items() if k in local}}
+
+    # what methods return, when it is names (def _kiosk_handlers(self): return {t: … for t in TOPICS}),
+    # so self._handlers() can be read wherever it is called; a few rounds, as one may use another
+    returns = {}
+    for _ in range(3):
+        for f, tree in trees:
+            mine, attrs = file_attrs(f)
+            ps = PyScan(os.path.relpath(f, path), mine, {k: type(v)() for k, v in found.items()}, attrs, helps, returns)
+            for fn in ast.walk(tree):
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.body \
+                        and isinstance(fn.body[-1], ast.Return) and fn.body[-1].value is not None:
+                    # the function's own names first (topics = TOPICS + tuple(…); return {t: … for t in topics})
+                    ps.scopes.append({})
+                    for stmt in fn.body[:-1]:
+                        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                            got = ps.resolve(stmt.value)
+                            if got:
+                                ps.scopes[-1][stmt.targets[0].id] = got
+                    v = ps.resolve(fn.body[-1].value)
+                    ps.scopes.pop()
+                    if v:
+                        returns[fn.name] = sorted(set(returns.get(fn.name, [])) | set(v))
+    for f, tree in trees:
+        mine, attrs = file_attrs(f)
+        PyScan(os.path.relpath(f, path), mine, found, attrs, helps, returns).visit(tree)
     # message.response() inside a handler answers the message(s) that handler listens to
     # pairs whose first is a whole message name ("ovos.home.get"), not a part ("stop" in a loop)
     pairs = {h: {m for m in msgs if good(m) and ("." in m or ":" in m)} for h, msgs in pairs.items()}

@@ -14,3 +14,5 @@ skip:
 extra:
   - repo: andlo/ovos-common-reading-pipeline-plugin
     why: Emkay's reading pipeline (common reading) – a dependency of Emkay and Emkay Home
+  - repo: andlo/ha-ovos-integration
+    why: Home Assistant's side of ovos-PHAL-plugin-ha-link – Emkay and Emkay Home in Home Assistant
