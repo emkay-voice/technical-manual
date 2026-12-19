@@ -1,0 +1,47 @@
+# Read every repo of the Emkay family (tools/scan.py), make the technical
+# manual from it (tools/build.py) and publish it with GitHub Pages, where
+# emkay.ai/technical-manual/ serves it. Every night, so the made pages say
+# what the code says that day, and on every push to main.
+name: pages
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install markdown pyyaml
+      - name: Read the repos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/scan.py
+      - name: Make the site
+        run: |
+          python tools/build.py
+          python tools/health_summary.py >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

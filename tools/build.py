@@ -1,0 +1,913 @@
+"""Build the technical manual's web version (emkay.ai/technical-manual/).
+
+    python tools/scan.py      # reads the repos into data/catalog.json
+    python tools/build.py     # then open site/index.html
+
+Two kinds of pages, in the Emkay manual's look:
+
+- written: README.md (the contents) and docs/NN-*.md, as in the manual
+- made from data/catalog.json, so they follow the code:
+    components.html        every repo, grouped by kind
+    c-<repo>.html          one per repo: package, plugin type, settings, intents,
+                           bus messages sent and heard, contracts, a diagram
+    bus.html               every bus message by namespace
+    bus-<namespace>.html   one namespace: who sends, who listens, the data, a diagram
+    settings.html          every setting a user can change, and the mycroft.conf
+                           Emkay and Emkay Home ship
+    health.html            where docs/bus.yaml and the code don't agree
+
+Nothing is loaded from elsewhere; icons are copied from the repos.
+"""
+import html
+import json
+import os
+import re
+import shutil
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+import markdown
+
+ROOT = Path(__file__).resolve().parent.parent
+SITE = ROOT / "site"
+CATALOG = ROOT / "data" / "catalog.json"
+OVOS_MANUAL = "https://openvoiceos.github.io/ovos-technical-manual/"
+OVOS_MESSAGES = "https://openvoiceos.github.io/message_spec/"
+GH = "https://github.com/"
+#: the sender of a control-panel page's messages (ovos-control-panel, drawing the repo's controlpanel.json)
+PANEL = "(control panel)"
+
+#: messages that belong to OpenVoiceOS itself (described in its message spec), by prefix
+OVOS_PREFIXES = ("mycroft.", "recognizer_loop:", "speak", "ovos.utterance.", "ovos.intent.", "intent.service.",
+                 "ovos.common_play.", "ovos.common_query.", "question:", "ovos.skills.", "skillmanager.",
+                 "gui.", "enclosure.", "ovos.session.", "ovos.persona.", "ovos.audio.", "ovos.phal.",
+                 "ovos.notification.", "complete_intent_failure", "stop", "ovos.mic.", "ovos.stop",
+                 "ovos.language.", "ovos.PHAL.", "ovos.shell.", "system.", "configuration.", "opm.",
+                 "play:", "ovos.wallpaper.", "ovos.homescreen.", "ovos.alerts.",
+                 "ovos.ocp.", "ovos.media.", "ovos.face.", "ovos.converse.", "ovos.fallback.", "padatious:",
+                 "adapt:", "ovos.timer.", "ovos.volume.", "mycroft:", "hivemind.")
+# The look of emkay.ai's own pages (kiosk/, capsule/), kept short.
+CSS = """
+:root { --bg:#05070a; --card:#141b24; --ink:#fff; --muted:#8a96a8; --line:#232c38;
+        --accent:#22a7f0; --soft:#c7d0dc; --code:#0c1118; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink);
+       font:17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+a { color:var(--accent); }
+.wrap { max-width:1180px; margin:0 auto; display:grid; grid-template-columns:250px 1fr; gap:40px; padding:0 22px; }
+nav.toc { position:sticky; top:0; align-self:start; padding:26px 0; max-height:100vh; overflow:auto; font-size:15px; }
+nav.toc .brand { display:flex; align-items:center; gap:10px; color:var(--ink); text-decoration:none;
+                 letter-spacing:.25em; font-weight:300; font-size:19px; margin-bottom:18px; }
+nav.toc .brand img { width:34px; height:34px; border-radius:8px; }
+nav.toc ol { list-style:none; padding:0; margin:0; }
+nav.toc li { margin:2px 0; }
+nav.toc li a { display:block; padding:5px 10px; border-radius:8px; color:var(--soft); text-decoration:none; }
+nav.toc li a:hover { background:var(--card); }
+nav.toc li a.here { background:var(--card); color:var(--ink); border-left:3px solid var(--accent); }
+nav.toc .back { display:block; margin-top:18px; color:var(--muted); text-decoration:none; font-size:14px; }
+main { padding:26px 0 70px; min-width:0; }
+h1 { font-weight:400; font-size:34px; margin:10px 0 18px; }
+h2 { font-weight:500; font-size:24px; margin:42px 0 12px; padding-top:8px; border-top:1px solid var(--line); }
+h3 { font-size:18px; margin:28px 0 8px; }
+p, li { color:var(--soft); }
+strong { color:var(--ink); }
+img { max-width:100%; height:auto; border-radius:12px; vertical-align:middle; }
+img[width="24"], img[width="40"], img[width="44"], img[width="48"] { border-radius:9px; }
+img[align="right"] { float:right; margin:0 0 12px 18px; }
+table { border-collapse:collapse; width:100%; margin:14px 0 20px; font-size:15px; display:block; overflow-x:auto; }
+th, td { border-bottom:1px solid var(--line); padding:9px 10px; text-align:left; vertical-align:top; color:var(--soft); }
+th { color:var(--ink); font-weight:600; }
+td:first-child img { display:block; }
+td img[width="40"], td img[width="44"] { width:44px; min-width:44px; height:44px; }
+td:first-child:has(img) { width:64px; }
+code { background:var(--code); border:1px solid var(--line); border-radius:6px; padding:1px 5px; font-size:.9em; color:#e6edf5; }
+pre { background:var(--code); border:1px solid var(--line); border-radius:12px; padding:14px 16px; overflow-x:auto; line-height:1.45; }
+pre code { background:none; border:0; padding:0; font-size:14px; }
+blockquote { margin:18px 0; padding:12px 18px; background:#0c1a26; border-left:3px solid var(--accent); border-radius:0 12px 12px 0; }
+blockquote p { margin:0; color:var(--ink); }
+hr { border:0; border-top:1px solid var(--line); margin:30px 0; }
+.pager { display:flex; justify-content:space-between; gap:14px; margin-top:50px; }
+.pager a { flex:1; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px 16px;
+           text-decoration:none; color:var(--ink); }
+.pager a small { display:block; color:var(--muted); }
+.pager a.next { text-align:right; }
+.langnote { background:#0c1a26; border:1px solid #1f3a52; border-radius:12px; padding:10px 14px; font-size:15px; margin:0 0 6px; }
+footer { color:var(--muted); font-size:14px; margin-top:40px; }
+.ask { margin-top:34px; padding:12px 14px; border:1px solid var(--line); border-radius:12px; font-size:15px; }
+dialog.man { background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:16px;
+             width:min(860px, 94vw); max-height:88vh; padding:0; overflow:hidden; }
+dialog.man::backdrop { background:rgba(0,0,0,.65); }
+dialog.man .bar { display:flex; justify-content:space-between; align-items:center; gap:12px;
+                  padding:10px 16px; background:var(--card); border-bottom:1px solid var(--line); font-size:14px; }
+dialog.man .bar button { background:none; border:0; color:var(--soft); font-size:22px; cursor:pointer; line-height:1; }
+dialog.man .body { padding:4px 26px 22px; overflow:auto; max-height:calc(88vh - 48px); }
+dialog.man h1 { font-size:28px; }
+dialog.man h2 { font-size:15px; letter-spacing:.08em; border:0; margin:22px 0 6px; color:var(--accent); }
+@media (max-width:860px) {
+  .wrap { grid-template-columns:1fr; gap:0; }
+  nav.toc { position:static; max-height:none; padding-bottom:0; }
+  nav.toc ol { display:none; }
+  img[align="right"] { float:none; display:block; margin:0 0 12px; }
+}
+"""
+
+
+# The technical manual is in English (design: guide/docs.md). A visitor whose browser
+# speaks another of Emkay's languages gets one short note, in that language,
+# saying so and that the browser can translate the page.
+LANG_NOTE = {
+    "da": "Den tekniske manual er på engelsk. Din browser kan oversætte siden – vælg “Oversæt” i browserens menu.",
+    "de": "Das Handbuch ist auf Englisch. Dein Browser kann die Seite übersetzen – wähle „Übersetzen“ im Menü des Browsers.",
+    "nl": "De handleiding is in het Engels. Je browser kan de pagina vertalen – kies ‘Vertalen’ in het menu van de browser.",
+    "fr": "Le manuel est en anglais. Votre navigateur peut traduire la page – choisissez « Traduire » dans son menu.",
+    "es": "El manual está en inglés. Tu navegador puede traducir la página: elige «Traducir» en su menú.",
+    "ca": "El manual és en anglès. El navegador pot traduir la pàgina: tria «Tradueix» al seu menú.",
+    "gl": "O manual está en inglés. O navegador pode traducir a páxina: escolle «Traducir» no seu menú.",
+    "eu": "Eskuliburua ingelesez dago. Nabigatzaileak orria itzul dezake: aukeratu «Itzuli» bere menuan.",
+    "it": "Il manuale è in inglese. Il browser può tradurre la pagina: scegli «Traduci» nel suo menu.",
+    "pt": "O manual está em inglês. O navegador pode traduzir a página – escolha «Traduzir» no menu do navegador.",
+}
+NOTE_JS = """<script>
+(function () {
+  var notes = %s;
+  var l = (navigator.language || "en").slice(0, 2).toLowerCase();
+  var t = notes[l];
+  if (!t) return;
+  var p = document.createElement("p");
+  p.className = "langnote"; p.lang = l; p.textContent = t;
+  var m = document.querySelector("main");
+  m.insertBefore(p, m.firstChild);
+})();
+</script>"""
+
+
+
+# What the technical manual adds to the manual's look.
+CSS += """
+.kind { display:inline-block; font-size:13px; padding:1px 9px; border-radius:999px; background:var(--card);
+        border:1px solid var(--line); color:var(--soft); white-space:nowrap; }
+.mono, td code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+.meta { color:var(--muted); font-size:14px; }
+.warn { color:#f0b429; } .ok { color:#3ecf8e; }
+.ovos { color:var(--muted); }
+td.msg { white-space:nowrap; }
+.head { display:flex; gap:18px; align-items:center; }
+.head img { width:72px; height:72px; border-radius:16px; }
+figure.diagram { margin:18px 0 26px; overflow-x:auto; background:var(--code); border:1px solid var(--line);
+                 border-radius:14px; padding:12px; }
+figure.diagram svg { display:block; }
+details { margin:8px 0; } summary { cursor:pointer; color:var(--soft); }
+nav.toc .sep { color:var(--muted); font-size:12px; letter-spacing:.12em; margin:16px 10px 4px; }
+"""
+
+
+def esc(s):
+    return html.escape(str(s if s is not None else ""))
+
+
+def slug(s):
+    return re.sub(r"[^a-z0-9]+", "-", str(s).lower()).strip("-")
+
+
+def render(text):
+    text = text.replace("../images/", "images/")
+    text = re.sub(r"\]\((?:\.\./)?README\.md(#[^)]*)?\)", r"](index.html\1)", text)
+    text = re.sub(r'(\]\(|href=")(?:docs/)?(\d\d-[a-z0-9-]+)\.md', r"\1\2.html", text)
+    body = markdown.markdown(text, extensions=["tables", "fenced_code", "toc", "md_in_html"],
+                             extension_configs={"toc": {"permalink": False}})
+    # message names, keys and code must stay as they are when a browser translates the page
+    return body.replace("<pre>", '<pre translate="no">').replace("<code>", '<code translate="no">')
+
+
+def chapters():
+    out = []
+    for path in sorted((ROOT / "docs").glob("[0-9][0-9]-*.md")):
+        title = path.read_text(encoding="utf-8").splitlines()[0].lstrip("# ").strip()
+        out.append((path, path.stem + ".html", title))
+    return out
+
+
+#: the made pages, in the menu after the written chapters
+MADE = [("components.html", "Components"), ("bus.html", "Bus messages"),
+        ("settings.html", "Settings and configuration"), ("health.html", "Health")]
+
+
+def page(title, body, here, nav, made_on=None, prev=None, nxt=None):
+    def item(name, t):
+        cls = ' class="here"' if name == here else ""
+        return f'<li><a href="{name}"{cls}>{esc(t)}</a></li>'
+    toc = "\n".join(item(n, t) for _, n, t in nav)
+    toc += '\n<li class="sep">MADE FROM THE CODE</li>\n' + "\n".join(item(n, t) for n, t in MADE)
+    pager = ""
+    if prev or nxt:
+        pager = '<div class="pager">'
+        pager += f'<a href="{prev[1]}"><small>Previous</small>{esc(prev[2])}</a>' if prev else "<span></span>"
+        pager += f'<a class="next" href="{nxt[1]}"><small>Next</small>{esc(nxt[2])}</a>' if nxt else "<span></span>"
+        pager += "</div>"
+    made = f" · made from the code {esc(made_on)}" if made_on else ""
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(title)} – The Emkay technical manual</title>
+<meta name="description" content="The Emkay family's technical manual: every part, its settings and bus messages, and how they fit together.">
+<meta name="theme-color" content="#05070a">
+<link rel="icon" href="images/icons/emkay.png">
+<style>{CSS}</style>
+</head>
+<body>
+<div class="wrap">
+<nav class="toc">
+  <a class="brand" href="index.html"><img src="images/icons/emkay.png" alt="">TECHNICAL</a>
+  <ol>{toc}</ol>
+  <a class="back" href="../manual/">← the manual</a>
+  <a class="back" href="../">← emkay.ai</a>
+</nav>
+<main>
+{body}
+{pager}
+<footer>Apache-2.0 · made by <a href="https://github.com/emkay-voice">emkay-voice</a> ·
+<a href="https://github.com/emkay-voice/technical-manual">edit on GitHub</a>{made}</footer>
+</main>
+</div>
+{NOTE_JS % json.dumps(LANG_NOTE, ensure_ascii=False)}
+</body>
+</html>
+"""
+
+
+# ----------------------------------------------------------------------------- the family as data
+
+def namespace(msg):
+    """ovos.home.panel.rooms -> ovos.home; recognizer_loop:utterance -> recognizer_loop; speak -> speak."""
+    if ":" in msg and ("." not in msg or msg.index(":") < msg.index(".")):
+        return msg.split(":", 1)[0]
+    parts = msg.split(".")
+    if parts[0] in ("ovos", "mycroft", "hivemind") and len(parts) > 2:
+        return ".".join(parts[:2])
+    return parts[0]
+
+
+def pattern(name):
+    """A name with {…} parts as a regex, so ovos.teacher.{tid}.request matches ovos.teacher.math.request."""
+    if "{" not in name:
+        return None
+    return re.compile("^" + re.sub(r"\\\{[^}]*\\\}", r"[^.:]+", re.escape(name)) + "$")
+
+
+class Family:
+    def __init__(self, catalog):
+        self.made = catalog["made"]
+        self.repos = {r["name"]: r for r in catalog["repos"]}
+        self.by_package = {}
+        for r in self.repos.values():
+            pkg = (r["pyproject"] or {}).get("package")
+            if pkg:
+                self.by_package[norm(pkg)] = r["name"]
+        # message -> {"emits": {repo: [records]}, "listens": {...}, "doc": {...}}
+        self.msgs = defaultdict(lambda: {"emits": {}, "listens": {}, "doc": {}})
+        for r in self.repos.values():
+            for m, recs in r["emits"].items():
+                self.msgs[m]["emits"][r["name"]] = recs
+            for m, recs in r["listens"].items():
+                self.msgs[m]["listens"][r["name"]] = recs
+            # a control-panel page's messages are sent by the panel (ovos-control-panel), not the repo
+            for m, info in (r.get("controlpanel_sends") or {}).items():
+                self.msgs[m]["emits"].setdefault(PANEL, []).append(
+                    {"file": info["file"], "line": None, "how": "control panel " + info["how"], "repo": r["name"]})
+            doc = r.get("busdoc") or {}
+            for side in ("emits", "listens"):
+                for m, info in (doc.get(side) or {}).items():
+                    self.msgs[m]["doc"][(r["name"], side)] = info if isinstance(info, dict) else {"when": info}
+                    if m not in r[side] and pattern(m) is None:
+                        self.msgs[m][side].setdefault(r["name"], [])
+        # a handler registered as prefix + "learners", where the prefix is the control-panel
+        # page's own (ovos-teacher-core for every teacher): heard by that repo, for the pages of
+        # itself and of the repos that use it
+        for r in self.repos.values():
+            for suffix, recs in (r.get("listens_suffix") or {}).items():
+                for m, info in self.msgs.items():
+                    owners = {x.get("repo") for x in info["emits"].get(PANEL, [])}
+                    if m.endswith("." + suffix) and any(
+                            o == r["name"] or r["name"] in self.deps(self.repos[o]) for o in owners if o):
+                        info["listens"].setdefault(r["name"], []).extend(recs)
+                        r["listens"].setdefault(m, list(recs))
+        # names with {…} in the code: let concrete names count for them, and the other way round
+        self.patterns = [(pattern(m), m) for m in list(self.msgs) if pattern(m)]
+
+    def is_ovos(self, m):
+        """OpenVoiceOS' own message (described in its message spec): by its prefix, unless a
+        family repo's bus.yaml says `owner: emkay` (an Emkay message under an OVOS-like name)."""
+        if any(info.get("owner") == "emkay" for info in self.msgs[m]["doc"].values()):
+            return False
+        return m.startswith(OVOS_PREFIXES) or m in ("speak", "stop")
+
+    def senders(self, m):
+        out = set(self.msgs[m]["emits"])
+        for rx, p in self.patterns:
+            if rx.match(m):
+                out |= set(self.msgs[p]["emits"])
+        return sorted(out)
+
+    def listeners(self, m):
+        out = set(self.msgs[m]["listens"])
+        for rx, p in self.patterns:
+            if rx.match(m):
+                out |= set(self.msgs[p]["listens"])
+        return sorted(out)
+
+    def description(self, m, repo=None, side=None):
+        docs = self.msgs[m]["doc"]
+        order = ([(repo, side)] if repo else []) + [k for k in docs if k[1] == "emits"] + list(docs)
+        for k in order:
+            info = docs.get(k)
+            if info:
+                text = info.get("when") or info.get("does") or info.get("about")
+                if text and not str(text).startswith("TODO"):
+                    return str(text)
+        return None
+
+    def data(self, m):
+        keys = set()
+        for recs in self.msgs[m]["emits"].values():
+            for r in recs:
+                keys |= set(r.get("data") or [])
+        documented = {}
+        for info in self.msgs[m]["doc"].values():
+            if isinstance(info.get("data"), dict):
+                documented.update(info["data"])
+        return sorted(keys), documented
+
+    def deps(self, r):
+        out = []
+        for req in (r["pyproject"] or {}).get("requires") or []:
+            name = norm(re.split(r"[<>=!~;\[ ]", req, maxsplit=1)[0])
+            if name in self.by_package and self.by_package[name] != r["name"]:
+                out.append(self.by_package[name])
+        return sorted(set(out))
+
+    def used_by(self, name):
+        return sorted(n for n, r in self.repos.items() if name in self.deps(r))
+
+
+def norm(pkg):
+    return re.sub(r"[-_.]+", "-", pkg.lower())
+
+
+# ----------------------------------------------------------------------------- diagrams
+
+def diagram(columns, edges, heads=None):
+    """Columns of boxes joined by lines, as plain SVG (no library, nothing loaded).
+
+    columns: [[(label, href or None, style), …], …]   style: "repo", "msg", "ovos", "me"
+    edges:   [((col, row), (col, row)), …] between neighbouring columns
+    """
+    if not any(columns):
+        return ""
+    ch, row_h, box_h, gap, pad = 7.2, 30, 22, 46, 10
+    widths = [max([len(lbl) for lbl, _, _ in col] + [len(h) for h in (heads or [])[i:i + 1]] + [6]) * ch + 18
+              for i, col in enumerate(columns)]
+    xs, x = [], pad
+    for w in widths:
+        xs.append(x)
+        x += w + gap
+    rows = max(len(c) for c in columns)
+    top = 26 if heads else pad
+    height = top + rows * row_h + pad
+    width = x - gap + pad
+    fill = {"repo": "#141b24", "me": "#0c2a40", "msg": "#0c1118", "ovos": "#0c1118"}
+    stroke = {"repo": "#2b3a4c", "me": "#22a7f0", "msg": "#232c38", "ovos": "#232c38"}
+    ink = {"repo": "#ffffff", "me": "#ffffff", "msg": "#c7d0dc", "ovos": "#8a96a8"}
+
+    def ypos(ci, ri):
+        off = (rows - len(columns[ci])) * row_h / 2
+        return top + off + ri * row_h
+
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width:.0f}" height="{height:.0f}" '
+           f'viewBox="0 0 {width:.0f} {height:.0f}" font-family="ui-monospace,Menlo,monospace" font-size="12">']
+    for (c1, r1), (c2, r2) in edges:
+        if c1 > c2:
+            (c1, r1), (c2, r2) = (c2, r2), (c1, r1)
+        x1, y1 = xs[c1] + widths[c1], ypos(c1, r1) + box_h / 2
+        x2, y2 = xs[c2], ypos(c2, r2) + box_h / 2
+        mx = (x1 + x2) / 2
+        out.append(f'<path d="M{x1:.0f},{y1:.0f} C{mx:.0f},{y1:.0f} {mx:.0f},{y2:.0f} {x2:.0f},{y2:.0f}" '
+                   f'fill="none" stroke="#22a7f0" stroke-opacity=".45" stroke-width="1.2"/>')
+    for i, h in enumerate(heads or []):
+        out.append(f'<text x="{xs[i] + 2:.0f}" y="16" fill="#8a96a8" font-family="system-ui,sans-serif" '
+                   f'font-size="11" letter-spacing="1">{esc(h.upper())}</text>')
+    for ci, col in enumerate(columns):
+        for ri, (lbl, href, style) in enumerate(col):
+            y = ypos(ci, ri)
+            box = (f'<rect x="{xs[ci]:.0f}" y="{y:.0f}" width="{widths[ci]:.0f}" height="{box_h}" rx="6" '
+                   f'fill="{fill[style]}" stroke="{stroke[style]}"/>'
+                   f'<text x="{xs[ci] + 9:.0f}" y="{y + 15:.0f}" fill="{ink[style]}">{esc(lbl)}</text>')
+            out.append(f'<a href="{esc(href)}">{box}</a>' if href else box)
+    out.append("</svg>")
+    return '<figure class="diagram">' + "".join(out) + "</figure>"
+
+
+def flow_diagram(fam, msgs, centre=None, limit=40):
+    """senders → messages → listeners, for a namespace (or one repo: centre is that repo)."""
+    msgs = list(msgs)[:limit]
+    senders = sorted({s for m in msgs for s in fam.senders(m)})
+    listeners = sorted({l for m in msgs for l in fam.listeners(m)})
+    href = lambda n: None if n.startswith("(") else f"c-{n}.html"
+    left = [(s, href(s), "me" if s == centre else "repo") for s in senders]
+    mid = [(m, f"bus-{slug(namespace(m))}.html#{slug(m)}", "ovos" if fam.is_ovos(m) else "msg") for m in msgs]
+    right = [(l, f"c-{l}.html", "me" if l == centre else "repo") for l in listeners]
+    edges = []
+    for mi, m in enumerate(msgs):
+        for s in fam.senders(m):
+            edges.append(((0, senders.index(s)), (1, mi)))
+        for l in fam.listeners(m):
+            edges.append(((1, mi), (2, listeners.index(l))))
+    if not left:
+        left = [("(none in the family)", None, "ovos")]
+    if not right:
+        right = [("(none in the family)", None, "ovos")]
+    return diagram([left, mid, right], edges, ["sent by", "message", "heard by"])
+
+
+def repo_diagram(fam, r, limit=30):
+    """Who sends what this repo hears → [repo] → what it sends → who hears it."""
+    name = r["name"]
+    heard = sorted(r["listens"])[:limit]
+    sent = sorted(r["emits"])[:limit]
+    if not heard and not sent:
+        return ""
+    src = sorted({s for m in heard for s in fam.senders(m) if s != name})
+    dst = sorted({l for m in sent for l in fam.listeners(m) if l != name})
+    col = lambda ms: [(m, f"bus-{slug(namespace(m))}.html#{slug(m)}", "ovos" if fam.is_ovos(m) else "msg") for m in ms]
+    cols = [[(s, None if s.startswith("(") else f"c-{s}.html", "repo") for s in src], col(heard), [(name, None, "me")], col(sent),
+            [(d, f"c-{d}.html", "repo") for d in dst]]
+    edges = []
+    for mi, m in enumerate(heard):
+        edges.append(((1, mi), (2, 0)))
+        for s in fam.senders(m):
+            if s in src:
+                edges.append(((0, src.index(s)), (1, mi)))
+    for mi, m in enumerate(sent):
+        edges.append(((2, 0), (3, mi)))
+        for d in fam.listeners(m):
+            if d in dst:
+                edges.append(((3, mi), (4, dst.index(d))))
+    return diagram(cols, edges, ["sent by", "hears", "", "sends", "heard by"])
+
+
+def gh_link(r, f, line=None):
+    url = f"{GH}{r['full']}/blob/{r.get('commit') or r.get('branch') or 'main'}/{f}"
+    return url + (f"#L{line}" if line else "")
+
+
+def where(r, recs, n=3):
+    out = []
+    for rec in recs[:n]:
+        if rec.get("file"):
+            label = f"{rec['file']}:{rec['line']}" if rec.get("line") else rec["file"]
+            out.append(f'<a href="{esc(gh_link(r, rec["file"], rec.get("line")))}"><code>{esc(label)}</code></a>')
+    if len(recs) > n:
+        out.append(f'<span class="meta">+{len(recs) - n}</span>')
+    return " ".join(out) or '<span class="meta">bus.yaml</span>'
+
+
+def repo_link(n):
+    return f'<span class="meta">{esc(n)}</span>' if n.startswith("(") else f'<a href="c-{n}.html">{esc(n)}</a>'
+
+
+def links(names, here=None):
+    return ", ".join(repo_link(n) for n in names if n != here) or '<span class="meta">–</span>'
+
+
+def msg_link(fam, m):
+    cls = ' class="ovos"' if fam.is_ovos(m) else ""
+    return f'<a{cls} href="bus-{slug(namespace(m))}.html#{slug(m)}"><code>{esc(m)}</code></a>'
+
+
+def component_page(fam, r):
+    p = r["pyproject"] or {}
+    name = r["name"]
+    icon = f'<img src="images/repos/{esc(name)}{Path(r["icon"]).suffix}" alt="">' if r.get("icon") else ""
+    summary = p.get("summary") or r.get("about") or r.get("readme_first") or ""
+    b = [f'<div class="head">{icon}<div><h1>{esc(name)}</h1>'
+         f'<span class="kind">{esc(p.get("kind"))}</span> <span class="meta">{esc(r["full"])}'
+         f'{" · " + esc(p.get("version")) if p.get("version") else ""}</span></div></div>',
+         f"<p>{esc(summary)}</p>"]
+    if r.get("why"):
+        b.append(f"<blockquote><p>Outside emkay-voice: {esc(r['why'])}</p></blockquote>")
+
+    rows = [("Repo", f'<a href="{GH}{esc(r["full"])}">{esc(r["full"])}</a> · read at '
+                     f'<a href="{GH}{esc(r["full"])}/commit/{esc(r.get("commit"))}"><code>{esc((r.get("commit") or "")[:7])}</code></a>'
+                     f' ({esc(r.get("date"))})')]
+    if p.get("package"):
+        rows.append(("Package", f'<a href="https://pypi.org/project/{esc(p["package"])}/"><code>{esc(p["package"])}</code></a>'
+                                f'{" " + esc(p["version"]) if p.get("version") else ""}'))
+    for group, eps in sorted((p.get("entry_points") or {}).items()):
+        rows.append(("Entry point", f"<code>{esc(group)}</code>: " + ", ".join(
+            f"<code>{esc(k)}</code> → <code>{esc(v)}</code>" for k, v in sorted(eps.items())) if eps else f"<code>{esc(group)}</code>"))
+    if p.get("python"):
+        rows.append(("Python", f"<code>{esc(p['python'])}</code>"))
+    if p.get("license"):
+        rows.append(("Licence", esc(p["license"])))
+    deps = fam.deps(r)
+    rows.append(("Uses (family)", links(deps)))
+    rows.append(("Used by (family)", links(fam.used_by(name))))
+    others = [req for req in p.get("requires") or [] if norm(re.split(r"[<>=!~;\[ ]", req, maxsplit=1)[0]) not in fam.by_package]
+    if others:
+        rows.append(("Other dependencies", ", ".join(f"<code>{esc(x)}</code>" for x in others)))
+    loc = r["locale"]
+    if loc["languages"]:
+        rows.append(("Languages", f'{len(loc["languages"])}: ' + ", ".join(f"<code>{esc(l)}</code>" for l in loc["languages"])))
+    rows.append(("Code read", f'{r["files"]["python"]} Python files, {r["files"]["js"]} JavaScript files'))
+    rows.append(("docs/bus.yaml", '<span class="ok">yes</span>' if r.get("busdoc") and not r["busdoc"].get("error")
+                 else f'<span class="warn">{"broken: " + esc(r["busdoc"]["error"]) if r.get("busdoc") else "missing"}</span>'))
+    b.append("<table>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows) + "</table>")
+
+    d = repo_diagram(fam, r)
+    if d:
+        b.append("<h2 id=\"diagram\">Bus messages at a glance</h2>" + d)
+    b += bus_tables(fam, r)
+    b += settings_tables(r)
+    b += intents_table(r)
+    b += contracts(r)
+    issues = [h for h in health(fam) if h["repo"] == name]
+    if issues:
+        b.append('<h2 id="health">Health</h2><ul>' + "".join(
+            f'<li class="warn">{esc(h["what"])}: {h["html"]}</li>' for h in issues) + "</ul>")
+    return "\n".join(b)
+
+
+def data_cell(fam, m, repo=None, side=None):
+    keys, documented = fam.data(m)
+    doc = fam.msgs[m]["doc"].get((repo, side)) or {}
+    if isinstance(doc.get("data"), dict):
+        documented = doc["data"]
+    if documented:
+        return "<br>".join(f"<code>{esc(k)}</code> {esc(v)}" for k, v in documented.items())
+    return ", ".join(f"<code>{esc(k)}</code>" for k in keys) or '<span class="meta">–</span>'
+
+
+def bus_tables(fam, r):
+    name, out = r["name"], []
+    sent = dict(r["emits"])
+    for m in (r.get("busdoc") or {}).get("emits") or {}:
+        sent.setdefault(m, [])
+    heard = dict(r["listens"])
+    for m in (r.get("busdoc") or {}).get("listens") or {}:
+        heard.setdefault(m, [])
+    if sent:
+        rows = []
+        for m in sorted(sent):
+            rows.append(f'<tr><td class="msg">{msg_link(fam, m)}</td><td>{esc(fam.description(m, name, "emits") or "")}</td>'
+                        f'<td>{data_cell(fam, m, name, "emits")}</td><td>{links(fam.listeners(m), name)}</td>'
+                        f'<td>{where(r, sent[m])}</td></tr>')
+        out.append('<h2 id="sends">Sends</h2><table><tr><th>Message</th><th>When</th><th>Data</th>'
+                   '<th>Heard by</th><th>In the code</th></tr>' + "".join(rows) + "</table>")
+    if heard:
+        rows = []
+        for m in sorted(heard):
+            handler = ", ".join(sorted({rec.get("handler") for rec in heard[m] if rec.get("handler")}))
+            rows.append(f'<tr><td class="msg">{msg_link(fam, m)}</td><td>{esc(fam.description(m, name, "listens") or "")}</td>'
+                        f'<td>{links(fam.senders(m), name)}</td><td><code>{esc(handler)}</code></td>'
+                        f'<td>{where(r, heard[m])}</td></tr>')
+        out.append('<h2 id="hears">Hears</h2><table><tr><th>Message</th><th>Does</th><th>Sent by</th>'
+                   '<th>Handler</th><th>In the code</th></tr>' + "".join(rows) + "</table>")
+    if r.get("controlpanel_sends"):
+        rows = "".join(f'<tr><td class="msg">{msg_link(fam, m)}</td><td>{esc(info["how"])}</td>'
+                       f'<td>{links([x for x in fam.listeners(m)])}</td><td>{where(r, [info])}</td></tr>'
+                       for m, info in sorted(r["controlpanel_sends"].items()))
+        out.append('<h2 id="panel">Its control-panel page</h2><p>Messages the control panel sends when it draws '
+                   'this repo\'s page (<code>controlpanel.json</code>): <code>query</code> fills a block and expects '
+                   '<code>&lt;message&gt;.response</code>, <code>send</code> is a button.</p>'
+                   f'<table><tr><th>Message</th><th>As</th><th>Heard by</th><th>In the page</th></tr>{rows}</table>')
+    if r["dynamic"]:
+        rows = "".join(f'<tr><td><code>{esc(d["expr"])}</code></td><td>{esc(d["how"])}</td>'
+                       f'<td>{where(r, [d])}</td></tr>' for d in r["dynamic"])
+        out.append('<h2 id="dynamic">Names made while running</h2><p>Message names the code builds while it '
+                   'runs, so they can\'t be read from the code. <code>docs/bus.yaml</code> names them.</p>'
+                   f'<table><tr><th>Expression</th><th>Call</th><th>In the code</th></tr>{rows}</table>')
+    return out
+
+
+def settings_tables(r):
+    out = []
+    if r["settings"]:
+        rows = "".join(
+            f'<tr><td><code>{esc(s["name"])}</code></td><td>{esc(s.get("label") or "")}'
+            f'{"<br><span class=meta>" + esc(s["hint"]) + "</span>" if s.get("hint") else ""}</td>'
+            f'<td>{esc(s.get("type"))}</td><td><code>{esc(json.dumps(s.get("default"), ensure_ascii=False)) if s.get("default") is not None else ""}</code></td>'
+            f'<td>{", ".join("<code>" + esc(o) + "</code>" for o in s.get("options") or [])}</td>'
+            f'<td>{esc(s.get("where") or "")}</td></tr>' for s in r["settings"])
+        out.append('<h2 id="settings">Settings</h2><p>What a user can change, from the control-panel page '
+                   '(<code>controlpanel.json</code>) or <code>settingsmeta.json</code>.</p>'
+                   '<table><tr><th>Key</th><th>Label</th><th>Type</th><th>Default</th><th>Choices</th>'
+                   f'<th>Stored in</th></tr>{rows}</table>')
+    shown = {s["name"] for s in r["settings"]}
+    hidden = sorted(k for k in r["settings_read"] if k not in shown)
+    if hidden:
+        out.append("<p>Also read from the skill's settings, with no field on a page: " +
+                   ", ".join(f'<code>{esc(k)}</code>' for k in hidden) + ".</p>")
+    for c in r.get("config") or []:
+        out.append(f'<h3>{esc(c["file"])}</h3><pre><code>{esc(json.dumps(c["data"], indent=2, ensure_ascii=False))}</code></pre>')
+    return out
+
+
+def intents_table(r):
+    files = r["locale"]["intent_files"]
+    named = r["intents"]
+    if not files and not named:
+        return []
+    names = sorted(set(files) | {n.rsplit(".intent", 1)[0] for n in named})
+    rows = "".join(f'<tr><td><code>{esc(n)}</code></td><td>{len(files.get(n, []))}</td></tr>' for n in names)
+    return [f'<h2 id="intents">Intents</h2><p>{r["locale"]["vocs"]} vocabularies, {r["locale"]["dialogs"]} dialogs.</p>'
+            f'<table><tr><th>Intent</th><th>Languages</th></tr>{rows}</table>']
+
+
+def contracts(r):
+    if not r["specs"]:
+        return []
+    return ['<h2 id="contracts">Contracts and documents</h2><ul>' + "".join(
+        f'<li><a href="{esc(gh_link(r, s))}">{esc(s)}</a></li>' for s in r["specs"]) + "</ul>"]
+
+
+# ----------------------------------------------------------------------------- the overview pages
+
+#: the order kinds are shown in on the components page
+KIND_ORDER = ["app / tool", "GUI client", "library", "pipeline plugin", "PHAL plugin", "home brand plugin",
+              "calendar plugin", "audio transformer", "utterance transformer", "dialog transformer",
+              "TTS plugin", "STT plugin", "wake word plugin", "persona", "solver plugin", "media plugin",
+              "skill", "adventure plugin", "teacher data"]
+
+
+def components_page(fam):
+    groups = defaultdict(list)
+    for r in fam.repos.values():
+        groups[(r["pyproject"] or {}).get("kind") or "app / tool"].append(r)
+    kinds = sorted(groups, key=lambda k: (KIND_ORDER.index(k) if k in KIND_ORDER else 99, k))
+    b = ["<h1>Components</h1>",
+         f"<p>Every repo the Emkay family is made of: {len(fam.repos)} in all, read from their code on "
+         f"{esc(fam.made)}. The kind comes from the package's entry points. Click one for its settings, "
+         "intents, bus messages and contracts.</p>",
+         "<p>" + " · ".join(f'<a href="#{slug(k)}">{esc(k)} ({len(groups[k])})</a>' for k in kinds) + "</p>"]
+    for k in kinds:
+        rows = []
+        for r in sorted(groups[k], key=lambda r: r["name"]):
+            p = r["pyproject"] or {}
+            icon = (f'<img src="images/repos/{esc(r["name"])}{Path(r["icon"]).suffix}" width="40" alt="">'
+                    if r.get("icon") else "")
+            summary = p.get("summary") or r.get("about") or ""
+            n_msgs = len(set(r["emits"]) | set(r["listens"]))
+            rows.append(f'<tr><td>{icon}</td><td><a href="c-{esc(r["name"])}.html">{esc(r["name"])}</a>'
+                        f'<br><span class="meta">{esc(summary)}</span></td><td>{esc(p.get("version") or "")}</td>'
+                        f'<td>{n_msgs or ""}</td><td>{len(r["locale"]["languages"]) or ""}</td></tr>')
+        b.append(f'<h2 id="{slug(k)}">{esc(k)}</h2><table><tr><th></th><th>Repo</th><th>Version</th>'
+                 f'<th>Messages</th><th>Languages</th></tr>{"".join(rows)}</table>')
+    return "\n".join(b)
+
+
+def bus_page(fam):
+    spaces = defaultdict(list)
+    for m in fam.msgs:
+        spaces[namespace(m)].append(m)
+    ours = sorted(s for s in spaces if not all(fam.is_ovos(m) for m in spaces[s]))
+    ovos = sorted(s for s in spaces if s not in ours)
+    row = lambda s: (f'<tr><td><a href="bus-{slug(s)}.html"><code>{esc(s)}</code></a></td><td>{len(spaces[s])}</td>'
+                     f'<td>{links(sorted({x for m in spaces[s] for x in fam.senders(m)}))}</td>'
+                     f'<td>{links(sorted({x for m in spaces[s] for x in fam.listeners(m)}))}</td></tr>')
+    head = "<tr><th>Namespace</th><th>Messages</th><th>Sent by</th><th>Heard by</th></tr>"
+    return "\n".join([
+        "<h1>Bus messages</h1>",
+        f"<p>Every message the family sends or listens to on the OpenVoiceOS bus – {len(fam.msgs)} in all, "
+        "read from the code and from each repo's <code>docs/bus.yaml</code>. A message is a type (its name), "
+        "data and a context; how the bus works is in OpenVoiceOS' own "
+        f'<a href="{OVOS_MANUAL}100-bus_service/">technical manual</a>.</p>',
+        "<h2>The family's own</h2><table>" + head + "".join(row(s) for s in ours) + "</table>",
+        "<h2>OpenVoiceOS' messages the family uses</h2>",
+        f'<p>These belong to OpenVoiceOS and are described in its <a href="{OVOS_MESSAGES}">message spec</a>; '
+        "here is only who in the family uses them.</p><table>" + head + "".join(row(s) for s in ovos) + "</table>",
+    ]), spaces
+
+
+def namespace_page(fam, space, msgs):
+    msgs = sorted(msgs)
+    ovos = all(fam.is_ovos(m) for m in msgs)
+    b = [f"<h1><code>{esc(space)}</code></h1>"]
+    if ovos:
+        b.append(f'<p>OpenVoiceOS\' own messages – see its <a href="{OVOS_MESSAGES}">message spec</a>. '
+                 "Below is who in the Emkay family sends and hears them.</p>")
+    b.append(flow_diagram(fam, msgs))
+    for m in msgs:
+        desc = fam.description(m)
+        keys, documented = fam.data(m)
+        rows = [("Sent by", links(fam.senders(m))), ("Heard by", links(fam.listeners(m)))]
+        if documented:
+            rows.append(("Data", "<br>".join(f"<code>{esc(k)}</code> {esc(v)}" for k, v in documented.items())))
+        elif keys:
+            rows.append(("Data keys seen", ", ".join(f"<code>{esc(k)}</code>" for k in keys)))
+        for (repo, side), info in sorted(fam.msgs[m]["doc"].items()):
+            for k in ("reply", "example"):
+                if info.get(k):
+                    rows.append((k.capitalize(), f"<code>{esc(json.dumps(info[k], ensure_ascii=False) if not isinstance(info[k], str) else info[k])}</code>"))
+        code = []
+        for repo, recs in sorted(fam.msgs[m]["emits"].items()):
+            if repo == PANEL:
+                for owner in sorted({x["repo"] for x in recs}):
+                    rs = [x for x in recs if x["repo"] == owner]
+                    code.append(f'sent by the control-panel page of <a href="c-{owner}.html">{esc(owner)}</a> '
+                                f'{where(fam.repos[owner], rs, 1)}')
+            elif recs:
+                code.append(f'sent in <a href="c-{repo}.html">{esc(repo)}</a> {where(fam.repos[repo], recs, 2)}')
+        for repo, recs in sorted(fam.msgs[m]["listens"].items()):
+            if recs:
+                code.append(f'heard in <a href="c-{repo}.html">{esc(repo)}</a> {where(fam.repos[repo], recs, 2)}')
+        if code:
+            rows.append(("In the code", "<br>".join(code)))
+        cls = ' class="ovos"' if fam.is_ovos(m) else ""
+        b.append(f'<h2 id="{slug(m)}"{cls}><code>{esc(m)}</code></h2>' + (f"<p>{esc(desc)}</p>" if desc else "") +
+                 "<table>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows) + "</table>")
+    return "\n".join(b)
+
+
+def settings_page(fam):
+    b = ["<h1>Settings and configuration</h1>",
+         "<p>Every setting a user can change in the family, from the control-panel pages "
+         "(<code>controlpanel.json</code>) and <code>settingsmeta.json</code>, and the <code>mycroft.conf</code> "
+         f'Emkay and Emkay Home ship. How OpenVoiceOS\' configuration is layered is in its '
+         f'<a href="{OVOS_MANUAL}110-config/">technical manual</a>.</p>']
+    for r in sorted(fam.repos.values(), key=lambda r: r["name"]):
+        if r.get("config"):
+            for c in r["config"]:
+                b.append(f'<h2 id="conf-{slug(r["name"] + c["file"])}"><a href="c-{r["name"]}.html">{esc(r["name"])}</a> '
+                         f'· {esc(c["file"])}</h2><pre><code>{esc(json.dumps(c["data"], indent=2, ensure_ascii=False))}</code></pre>')
+    b.append("<h2>Settings per component</h2><table><tr><th>Component</th><th>Key</th><th>Type</th><th>Default</th><th>Stored in</th></tr>")
+    for r in sorted(fam.repos.values(), key=lambda r: r["name"]):
+        for s in r["settings"]:
+            b.append(f'<tr><td><a href="c-{r["name"]}.html#settings">{esc(r["name"])}</a></td><td><code>{esc(s["name"])}</code></td>'
+                     f'<td>{esc(s.get("type"))}</td><td><code>{esc(json.dumps(s.get("default"), ensure_ascii=False)) if s.get("default") is not None else ""}</code></td>'
+                     f'<td>{esc(s.get("where") or "")}</td></tr>')
+    b.append("</table>")
+    return "\n".join(b)
+
+
+# ----------------------------------------------------------------------------- health
+
+_HEALTH = {}
+
+
+def health(fam):
+    """Where the code and docs/bus.yaml don't agree, and messages nobody answers."""
+    if id(fam) in _HEALTH:
+        return _HEALTH[id(fam)]
+    out = []
+
+    def add(repo, what, items, level="warn"):
+        if items:
+            shown = ", ".join(f"<code>{esc(i)}</code>" for i in items[:12])
+            more = f' <span class="meta">+{len(items) - 12}</span>' if len(items) > 12 else ""
+            out.append({"repo": repo, "what": what, "level": level, "count": len(items), "html": shown + more})
+
+    for name, r in sorted(fam.repos.items()):
+        uses_bus = r["emits"] or r["listens"] or r["dynamic"]
+        doc = r.get("busdoc")
+        if uses_bus and not doc:
+            out.append({"repo": name, "what": "no docs/bus.yaml", "level": "warn", "count": 1,
+                        "html": f'{len(set(r["emits"]) | set(r["listens"]))} messages to describe – '
+                                f'<code>python tools/draft_bus.py</code> drafts it'})
+            continue
+        if not doc:
+            continue
+        if doc.get("error"):
+            out.append({"repo": name, "what": "docs/bus.yaml can't be read", "level": "warn", "count": 1,
+                        "html": esc(doc["error"])})
+            continue
+        for side, label in (("emits", "sent"), ("listens", "heard")):
+            code = set(r[side])
+            documented = set(doc.get(side) or {})
+            add(name, f"{label} in the code, not in docs/bus.yaml", sorted(code - documented))
+            gone = sorted(m for m in documented - code
+                          if not any(pattern(c) and pattern(c).match(m) for c in code))
+            add(name, f"in docs/bus.yaml as {label}, not seen in the code" +
+                (" (the code also builds names while running – check them)" if r["dynamic"] else ""),
+                gone, "note" if r["dynamic"] else "warn")
+            blank = sorted(m for m, info in (doc.get(side) or {}).items()
+                           if not (isinstance(info, dict) and (info.get("when") or info.get("does")) and
+                                   not str(info.get("when") or info.get("does")).startswith("TODO"))
+                           and not isinstance(info, str))
+            add(name, f"{label}, with no description in docs/bus.yaml", blank)
+
+    # messages of the family's own that nobody answers
+    for m, info in sorted(fam.msgs.items()):
+        if fam.is_ovos(m) or "{" in m:
+            continue
+        senders, listeners = fam.senders(m), fam.listeners(m)
+        if senders and not listeners and not m.endswith(".response"):
+            for s in senders:
+                if s == PANEL:
+                    for owner in sorted({x["repo"] for x in info["emits"].get(PANEL, [])}):
+                        add(owner, "its control-panel page sends it, but nobody listens", [m], "warn")
+                else:
+                    add(s, "sent, but nobody in the family listens", [m], "note")
+        if listeners and not senders:
+            for l in listeners:
+                add(l, "heard, but nobody in the family sends it", [m], "note")
+    # one line per repo and kind of finding
+    merged = {}
+    for h in out:
+        key = (h["repo"], h["what"])
+        if key in merged and h["html"].startswith("<code>"):
+            merged[key]["html"] += ", " + h["html"]
+            merged[key]["count"] += h["count"]
+        else:
+            merged[key] = dict(h)
+    _HEALTH[id(fam)] = list(merged.values())
+    return _HEALTH[id(fam)]
+
+
+def health_page(fam):
+    items = health(fam)
+    missing = [h for h in items if h["what"] == "no docs/bus.yaml"]
+    documented = sum(1 for r in fam.repos.values() if r.get("busdoc") and not r["busdoc"].get("error"))
+    uses = sum(1 for r in fam.repos.values() if r["emits"] or r["listens"] or r["dynamic"])
+    b = ["<h1>Health</h1>",
+         "<p>Where the code and the repos' own <code>docs/bus.yaml</code> don't agree, and messages of the "
+         "family's own that nobody answers. Every emkay-voice repo that uses the bus has a "
+         '<code>docs/bus.yaml</code> (<a href="https://github.com/emkay-voice/design/blob/main/guide/bus.md">'
+         "the design guide</a>); this page is how the manual stays true.</p>",
+         f'<table><tr><th>Repos that use the bus</th><td>{uses}</td></tr>'
+         f'<tr><th>… with docs/bus.yaml</th><td>{documented}</td></tr>'
+         f'<tr><th>Findings</th><td>{sum(1 for h in items if h["level"] == "warn")} to fix, '
+         f'{sum(1 for h in items if h["level"] == "note")} to look at</td></tr></table>',
+         '<p><span class="warn">To fix</span>: the description is missing or wrong. '
+         '<span class="meta">To look at</span>: may be right (a message for something outside the family, '
+         "or a name built while running).</p>"]
+    by_repo = defaultdict(list)
+    for h in items:
+        if h["what"] != "no docs/bus.yaml":
+            by_repo[h["repo"]].append(h)
+    for repo in sorted(by_repo):
+        b.append(f'<h2 id="{slug(repo)}"><a href="c-{repo}.html">{esc(repo)}</a></h2><ul>' + "".join(
+            f'<li class="{"warn" if h["level"] == "warn" else "meta"}">{esc(h["what"])}: {h["html"]}</li>'
+            for h in by_repo[repo]) + "</ul>")
+    if missing:
+        b.append(f'<h2 id="no-bus-yaml">No docs/bus.yaml yet ({len(missing)})</h2><p>' +
+                 ", ".join(f'<a href="c-{h["repo"]}.html">{esc(h["repo"])}</a>' for h in missing) + "</p>")
+    return "\n".join(b)
+
+
+# ----------------------------------------------------------------------------- main
+
+def main():
+    if not CATALOG.exists():
+        sys.exit("No data/catalog.json – run tools/scan.py first.")
+    fam = Family(json.loads(CATALOG.read_text(encoding="utf-8")))
+    if SITE.exists():
+        shutil.rmtree(SITE)
+    SITE.mkdir()
+    shutil.copytree(ROOT / "images", SITE / "images")
+    (SITE / "images" / "repos").mkdir(exist_ok=True)
+    for r in fam.repos.values():
+        src = Path(r.get("path") or "") / (r.get("icon") or "")
+        if r.get("icon") and src.is_file():
+            shutil.copy(src, SITE / "images" / "repos" / f'{r["name"]}{src.suffix}')
+        else:
+            r["icon"] = None
+
+    pages = chapters()
+    nav = [(None, "index.html", "Contents")] + pages
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    write("index.html", page("The Emkay family, technically", render(readme), "index.html", nav,
+                             fam.made, None, pages[0] if pages else None))
+    for i, (path, name, title) in enumerate(pages):
+        nxt = pages[i + 1] if i + 1 < len(pages) else (None, MADE[0][0], MADE[0][1])
+        write(name, page(title, render(path.read_text(encoding="utf-8")), name, nav, fam.made, nav[i], nxt))
+
+    write("components.html", page("Components", components_page(fam), "components.html", nav, fam.made))
+    for name, r in fam.repos.items():
+        write(f"c-{name}.html", page(name, component_page(fam, r), "components.html", nav, fam.made))
+    body, spaces = bus_page(fam)
+    write("bus.html", page("Bus messages", body, "bus.html", nav, fam.made))
+    for space, msgs in spaces.items():
+        write(f"bus-{slug(space)}.html", page(space, namespace_page(fam, space, msgs), "bus.html", nav, fam.made))
+    write("settings.html", page("Settings and configuration", settings_page(fam), "settings.html", nav, fam.made))
+    write("health.html", page("Health", health_page(fam), "health.html", nav, fam.made))
+
+    # every local link and picture must exist
+    missing = []
+    for f in SITE.glob("*.html"):
+        for ref in re.findall(r'(?:href|src)="([^"#:]+)(?:#[^"]*)?"', f.read_text(encoding="utf-8")):
+            if not ref.startswith(("../", "//")) and not (SITE / ref).exists():
+                missing.append(f"{f.name}: {ref}")
+    if missing:
+        print("Missing:\n  " + "\n  ".join(sorted(set(missing))[:40]))
+        sys.exit(1)
+    print(f"Built {len(pages) + 1} written pages, {len(fam.repos)} components and {len(spaces)} namespaces in {SITE}")
+
+
+def write(name, text):
+    (SITE / name).write_text(text, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

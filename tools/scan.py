@@ -1,0 +1,746 @@
+"""Read the Emkay family's repos and write what the code says into data/catalog.json.
+
+    python tools/scan.py [--dir DIR] [--only NAME ...] [--local PATH ...]
+
+Clones (or updates) every repo in sources.yaml into DIR (default
+/tmp/technical-manual-repos) and reads, for each:
+
+- pyproject.toml: name, version, description, licence, dependencies and the
+  entry points that say what kind of plugin it is
+- the Python code (ast): bus messages sent and listened to, with the data keys
+  given, intents, dialogs spoken and settings read
+- Emkay's own JavaScript (a plain search): bus messages sent and listened to
+- settingsmeta.json / controlpanel.json: the settings a user can change
+- locale/: the languages and the intents in each
+- docs/bus.yaml: the repo's own description of its bus messages
+- SPEC.md, LENDING.md and docs/*.md: contracts, shown as they are
+
+--local reads a checkout as it is instead of cloning (for trying things out).
+Nothing here imports the code it reads.
+"""
+import argparse
+import ast
+import datetime
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+import yaml
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11
+    import tomli as tomllib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SOURCES = yaml.safe_load(open(os.path.join(ROOT, "sources.yaml"), encoding="utf-8"))
+
+#: folders never read: tests, built and vendored code
+SKIP_DIRS = {"test", "tests", "node_modules", "build", "dist", "site", ".git", "__pycache__",
+             "venv", ".venv", "visage2", "vendor", "third_party"}
+#: a message name: dots or colons, no spaces (OVOS: "ovos.home.set", "recognizer_loop:utterance", "speak")
+NAME = re.compile(r"^[A-Za-z][\w\-]*([.:][\w\-{}]+)*$")
+
+
+def sh(*cmd, cwd=None):
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False).stdout.strip()
+
+
+def org_repos(org):
+    """Every repo of an org that isn't archived: (name, description, topics, default branch)."""
+    out = sh("gh", "repo", "list", org, "--limit", "1000", "--json",
+             "name,isArchived,description,repositoryTopics,defaultBranchRef")
+    for r in json.loads(out or "[]"):
+        if not r["isArchived"]:
+            yield {"name": r["name"], "full": f"{org}/{r['name']}", "about": r.get("description") or "",
+                   "topics": sorted(t["name"] for t in (r.get("repositoryTopics") or [])),
+                   "branch": (r.get("defaultBranchRef") or {}).get("name") or "main"}
+
+
+def repo_info(full):
+    """One repo by owner/name (the extra ones in sources.yaml)."""
+    out = sh("gh", "repo", "view", full, "--json", "name,description,repositoryTopics,defaultBranchRef")
+    r = json.loads(out or "{}")
+    if not r:
+        return None
+    return {"name": r["name"], "full": full, "about": r.get("description") or "",
+            "topics": sorted(t["name"] for t in (r.get("repositoryTopics") or [])),
+            "branch": (r.get("defaultBranchRef") or {}).get("name") or "main"}
+
+
+def fetch(full, base):
+    """A shallow clone of the default branch, kept as a cache (never worked in)."""
+    path = os.path.join(base, full.replace("/", "__"))
+    if os.path.isdir(os.path.join(path, ".git")):
+        sh("git", "fetch", "-q", "--depth", "1", "origin", cwd=path)
+        sh("git", "reset", "-q", "--hard", "FETCH_HEAD", cwd=path)
+        sh("git", "clean", "-qfdx", cwd=path)
+    else:
+        sh("git", "clone", "-q", "--depth", "1", f"https://github.com/{full}.git", path)
+    return path
+
+
+def read(path):
+    try:
+        return open(path, encoding="utf-8").read()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def walk(path, ext):
+    """The files with these extensions, without tests, built or vendored code."""
+    for dirpath, dirs, files in os.walk(path):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+        for f in sorted(files):
+            if f.endswith(ext) and not f.startswith("test_") and ".min." not in f:
+                yield os.path.join(dirpath, f)
+
+
+# ----------------------------------------------------------------------------- pyproject
+
+#: entry point group (part of its name) -> what kind of part it is
+KINDS = [
+    ("skill", "skill"), ("phal", "PHAL plugin"), ("transformer.audio", "audio transformer"),
+    ("audio_transformer", "audio transformer"), ("transformer.utterance", "utterance transformer"),
+    ("transformer.metadata", "metadata transformer"), ("transformer.dialog", "dialog transformer"),
+    ("transformer.tts", "TTS transformer"), ("tts", "TTS plugin"), ("stt", "STT plugin"),
+    ("wake_word", "wake word plugin"), ("ww", "wake word plugin"), ("pipeline", "pipeline plugin"),
+    ("persona", "persona"), ("solver", "solver plugin"), ("media", "media plugin"),
+    ("ocp", "media plugin"), ("gui", "GUI plugin"), ("vad", "VAD plugin"), ("lang", "language plugin"),
+    ("home", "home brand plugin"), ("calendar", "calendar plugin"), ("adventure", "adventure plugin"),
+    ("teacher.data", "teacher data"),
+]
+
+
+def kind_of(groups, name):
+    for group in groups or []:
+        for key, kind in KINDS:
+            if key in group.lower():
+                return kind
+    for prefix, kind in [("ovos-skill-", "skill"), ("ovos-phal-plugin-", "PHAL plugin"),
+                         ("ovos-tts-plugin-", "TTS plugin"), ("ovos-stt-plugin-", "STT plugin"),
+                         ("ovos-gui-", "GUI client")]:
+        if name.lower().startswith(prefix):
+            return kind
+    return "library" if groups is not None and name.startswith("ovos-") else "app / tool"
+
+
+def pyproject(path, name):
+    """What pyproject.toml (or setup.py, roughly) says about the package."""
+    text = read(os.path.join(path, "pyproject.toml"))
+    info = {"package": None, "version": None, "summary": None, "license": None,
+            "requires": [], "entry_points": {}, "python": None}
+    if text:
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            data = {}
+        p = data.get("project", {})
+        lic = p.get("license")
+        info.update(package=p.get("name"), version=p.get("version"), summary=p.get("description"),
+                    license=lic.get("text") if isinstance(lic, dict) else lic,
+                    requires=p.get("dependencies") or [], python=p.get("requires-python"))
+        eps = dict(p.get("entry-points") or {})
+        for k, v in (p.get("scripts") or {}).items():
+            eps.setdefault("console_scripts", {})[k] = v
+        info["entry_points"] = {g: dict(v) for g, v in eps.items()}
+    else:
+        setup = read(os.path.join(path, "setup.py"))
+        if setup:
+            m = re.search(r"name\s*=\s*['\"]([^'\"]+)", setup)
+            info["package"] = m.group(1) if m else None
+            for g in re.findall(r"['\"]([\w.]+)['\"]\s*:\s*\[", setup):
+                if "." in g or g.startswith("opm"):
+                    info["entry_points"].setdefault(g, {})
+    groups = [g for g in info["entry_points"] if g != "console_scripts"]
+    info["kind"] = kind_of(groups if (text or read(os.path.join(path, "setup.py"))) else None, name)
+    return info
+
+
+# ----------------------------------------------------------------------------- Python
+
+#: one-word names that are real OVOS messages (other one-word strings are not messages)
+BARE = {"speak", "complete_intent_failure", "stop"}
+
+
+def good(name):
+    return bool(name) and NAME.match(name) and ("." in name or ":" in name or name in BARE)
+
+
+def strings(node):
+    """The strings a constant holds: a str, a list/tuple/set of str, or a dict's str keys."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        out = []
+        for e in node.elts:
+            # [("ovos.x.get", self.handle_get), …]: the first of each pair
+            if isinstance(e, ast.Tuple) and e.elts:
+                e = e.elts[0]
+            if isinstance(e, ast.Constant) and isinstance(e.value, str):
+                out.append(e.value)
+        return out or None
+    if isinstance(node, ast.Dict):
+        out = [k.value for k in node.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+        return out or None
+    return None
+
+
+def handler_name(node):
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Call):            # self._safe(msg_type, self.handle_x)
+        for a in node.args[::-1]:
+            if isinstance(a, (ast.Attribute, ast.Name)):
+                return handler_name(a)
+    return None
+
+
+def constants(trees):
+    """Constants across the repo: NAME -> [strings] (module and class level, and
+    self.NAME = … anywhere), and (message, handler) pairs from lists and dicts
+    of handlers, so a handler's message.response() can be named."""
+    out, pairs = {}, {}
+    for tree in trees:
+        bodies = [tree.body] + [n.body for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
+        stmts = [s for body in bodies for s in body]
+        stmts += [n for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                  and any(isinstance(t, ast.Attribute) and ast.unparse(t).startswith("self.") for t in n.targets)]
+        for stmt in stmts:
+            targets, value = [], None
+            if isinstance(stmt, ast.Assign):
+                targets, value = stmt.targets, stmt.value
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                targets, value = [stmt.target], stmt.value
+            vals = strings(value) if value is not None else None
+            for t in targets:
+                key = t.id if isinstance(t, ast.Name) else t.attr if isinstance(t, ast.Attribute) else None
+                if key and vals:
+                    out.setdefault(key, [])
+                    out[key] += [v for v in vals if v not in out[key]]
+        for n in ast.walk(tree):
+            items = []
+            if isinstance(n, (ast.List, ast.Tuple)):
+                items = [(e.elts[0], e.elts[1]) for e in n.elts if isinstance(e, ast.Tuple) and len(e.elts) == 2]
+            elif isinstance(n, ast.Dict):
+                items = [(k, v) for k, v in zip(n.keys, n.values) if k is not None]
+            for k, v in items:
+                h = handler_name(v)
+                if isinstance(k, ast.Constant) and isinstance(k.value, str) and h:
+                    pairs.setdefault(h, set()).add(k.value)
+    return out, pairs
+
+
+def data_keys(node):
+    if isinstance(node, ast.Dict):
+        return sorted(k.value for k in node.keys if isinstance(k, ast.Constant) and isinstance(k.value, str))
+    if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "dict":
+        return sorted(k.arg for k in node.keywords if k.arg)
+    return None
+
+
+class PyScan(ast.NodeVisitor):
+    """Reads one file. Findings go into the shared `found` dict."""
+
+    def __init__(self, rel, consts, found):
+        self.rel, self.consts, self.found = rel, consts, found
+        self.scopes = [{}]      # local names -> [strings], innermost last
+        self.funcs = []         # the function names we are inside
+
+    # -- resolving a name expression to the strings it can be
+    def lookup(self, name):
+        for scope in reversed(self.scopes):
+            if name in scope:
+                return scope[name]
+        return self.consts.get(name)
+
+    def resolve(self, node):
+        """A list of possible strings, a pattern with {…} for the unknown parts, or None."""
+        if node is None:
+            return None
+        if isinstance(node, ast.Constant):
+            return [node.value] if isinstance(node.value, str) else None
+        if isinstance(node, ast.Name):
+            return self.lookup(node.id)
+        if isinstance(node, ast.Attribute):
+            return self.consts.get(node.attr)
+        if isinstance(node, ast.IfExp):
+            a, b = self.resolve(node.body), self.resolve(node.orelse)
+            return (a or []) + (b or []) or None
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            out = []
+            for e in node.elts:
+                if isinstance(e, ast.Tuple) and e.elts:      # pairs: (message, handler)
+                    e = e.elts[0]
+                out += self.resolve(e) or []
+            return out or None
+        if isinstance(node, ast.Dict):
+            out = []
+            for k in node.keys:
+                out += (self.resolve(k) or []) if k is not None else []
+            return out or None
+        if isinstance(node, ast.JoinedStr):
+            parts = [[""]]
+            for v in node.values:
+                if isinstance(v, ast.Constant):
+                    parts.append([str(v.value)])
+                else:
+                    r = self.resolve(v.value)
+                    parts.append(r[:60] if r else ["{" + ast.unparse(v.value) + "}"])
+            return self.combine(parts)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            a = self.resolve(node.left) or ["{" + ast.unparse(node.left) + "}"]
+            b = self.resolve(node.right) or ["{" + ast.unparse(node.right) + "}"]
+            if a[0].startswith("{") and b[0].startswith("{"):
+                return None
+            return self.combine([a[:60], b[:60]])
+        return None
+
+    @staticmethod
+    def combine(parts):
+        out = [""]
+        for p in parts:
+            out = [o + x for o in out for x in p][:300]
+        return out
+
+    # -- recording
+    def add(self, what, name, **extra):
+        rec = {"file": self.rel, "line": extra.pop("line")}
+        rec.update({k: v for k, v in extra.items() if v})
+        self.found[what].setdefault(name, []).append(rec)
+
+    def names(self, node, line, how, what, **extra):
+        """Record the names an argument can be; an argument we can't read is noted as dynamic."""
+        vals = self.resolve(node)
+        if vals is None:
+            expr = ast.unparse(node) if node is not None else ""
+            # passing on a message's own type (message.forward(message.msg_type)) is not a new message
+            if not re.search(r"\.msg_type$", expr):
+                self.found["dynamic"].append({"file": self.rel, "line": line, "how": how, "expr": expr[:120]})
+            return []
+        for v in vals:
+            m = re.fullmatch(r"\{[^}]*\}([A-Za-z_][\w.\-]*)", v)
+            if m and what == "listens":
+                self.found["suffixes"].setdefault(m.group(1), []).append(
+                    {"file": self.rel, "line": line, "how": how, **{k: x for k, x in extra.items() if x}})
+        vals = [v for v in vals if good(v)]
+        for v in vals:
+            self.add(what, v, line=line, how=how, **extra)
+        return vals
+
+    # -- scopes
+    def visit_FunctionDef(self, node):
+        self.funcs.append(node.name)
+        self.scopes.append({})
+        for dec in node.decorator_list:
+            self.decorator(dec)
+        for stmt in node.body:
+            self.visit(stmt)
+        self.scopes.pop()
+        self.funcs.pop()
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Assign(self, node):
+        vals = self.resolve(node.value)
+        for t in node.targets:
+            if isinstance(t, ast.Name) and vals and len(self.scopes) > 1:
+                self.scopes[-1][t.id] = vals
+        self.generic_visit(node)
+
+    def visit_For(self, node):
+        it = node.iter
+        # for k, v in X.items(): k is X's keys
+        if isinstance(it, ast.Call) and isinstance(it.func, ast.Attribute) and it.func.attr in ("items", "keys"):
+            vals = self.resolve(it.func.value)
+            tgt = node.target.elts[0] if isinstance(node.target, ast.Tuple) and node.target.elts else node.target
+        else:
+            vals = self.resolve(it)
+            tgt = node.target
+            # for topic, handler in self.handlers: topic is each pair's first
+            if isinstance(tgt, ast.Tuple) and tgt.elts:
+                tgt = tgt.elts[0]
+        if isinstance(tgt, ast.Name) and vals:
+            self.scopes[-1][tgt.id] = vals
+        self.generic_visit(node)
+
+    # -- intents from decorators
+    def decorator(self, dec):
+        if not isinstance(dec, ast.Call):
+            return
+        fname = getattr(dec.func, "id", None) or getattr(dec.func, "attr", None)
+        if fname in ("intent_handler", "intent_file_handler") and dec.args:
+            arg = dec.args[0]
+            # @intent_handler(IntentBuilder("x").require(...))
+            while isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute):
+                arg = arg.func.value
+            if isinstance(arg, ast.Call) and getattr(arg.func, "id", None) == "IntentBuilder" and arg.args:
+                arg = arg.args[0]
+            for v in self.resolve(arg) or []:
+                self.found["intents"].setdefault(v, []).append({"file": self.rel, "line": dec.lineno,
+                                                                 "handler": self.funcs[-1] if self.funcs else None})
+        self.visit(dec)
+
+    # -- calls: the bus, dialogs and settings
+    def visit_Call(self, node):
+        f = node.func
+        fname = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+        recv = ast.unparse(f.value) if isinstance(f, ast.Attribute) else ""
+        args, kw = node.args, {k.arg: k.value for k in node.keywords if k.arg}
+        line = node.lineno
+        first = args[0] if args else kw.get("msg_type")
+
+        if fname == "Message" and first is not None:
+            data = args[1] if len(args) > 1 else kw.get("data")
+            self.names(first, line, "Message", "emits", data=data_keys(data))
+        elif fname in ("forward", "reply") and first is not None:
+            data = args[1] if len(args) > 1 else kw.get("data")
+            self.names(first, line, fname, "emits", data=data_keys(data))
+        elif fname == "response" and self.funcs:
+            data = args[0] if args else kw.get("data")
+            self.found["responses"].append({"file": self.rel, "line": line, "func": self.funcs[-1],
+                                            "data": data_keys(data)})
+        elif fname == "add_event" and first is not None:
+            handler = args[1] if len(args) > 1 else kw.get("handler")
+            self.names(first, line, "add_event", "listens", handler=self.handler(handler))
+        elif fname in ("on", "once") and ("bus" in recv or isinstance(f, ast.Name)) and first is not None:
+            handler = args[1] if len(args) > 1 else None
+            self.names(first, line, f"bus.{fname}", "listens", handler=self.handler(handler))
+        elif fname == "wait_for_response":
+            reply = args[1] if len(args) > 1 else kw.get("reply_type")
+            if reply is not None:
+                self.names(reply, line, "wait_for_response", "listens")
+            elif args and isinstance(args[0], ast.Call) and getattr(args[0].func, "id", None) == "Message":
+                for v in self.resolve(args[0].args[0]) if args[0].args else []:
+                    if good(v):
+                        self.add("listens", v + ".response", line=line, how="wait_for_response")
+        elif fname == "wait_for_message" and first is not None:
+            self.names(first, line, "wait_for_message", "listens")
+        elif fname in ("speak_dialog", "ask_yesno", "get_response", "ask_selection") and args:
+            for v in self.resolve(args[0]) or []:
+                self.found["dialogs"].setdefault(v, 0)
+                self.found["dialogs"][v] += 1
+        elif fname in ("register_intent", "register_intent_file") and args:
+            arg = args[0]
+            while isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute):
+                arg = arg.func.value
+            if isinstance(arg, ast.Call) and getattr(arg.func, "id", None) == "IntentBuilder" and arg.args:
+                arg = arg.args[0]
+            for v in self.resolve(arg) or []:
+                self.found["intents"].setdefault(v, []).append({"file": self.rel, "line": line})
+        elif fname == "get" and recv.endswith("settings") and args:
+            for v in self.resolve(args[0]) or []:
+                self.found["settings_read"].setdefault(v, {"file": self.rel, "line": line})
+        self.generic_visit(node)
+
+    def visit_Subscript(self, node):
+        if ast.unparse(node.value).endswith("self.settings"):
+            for v in self.resolve(node.slice) or []:
+                self.found["settings_read"].setdefault(v, {"file": self.rel, "line": node.lineno})
+        self.generic_visit(node)
+
+    @staticmethod
+    def handler(node):
+        return "lambda" if isinstance(node, ast.Lambda) else handler_name(node)
+
+
+def scan_python(path):
+    found = {"emits": {}, "listens": {}, "dynamic": [], "intents": {}, "dialogs": {},
+             "settings_read": {}, "responses": [], "suffixes": {}}
+    files = list(walk(path, ".py"))
+    trees = []
+    for f in files:
+        try:
+            trees.append((f, ast.parse(read(f) or "", filename=f)))
+        except (SyntaxError, ValueError):
+            continue
+    consts, pairs = constants(t for _, t in trees)
+    for f, tree in trees:
+        PyScan(os.path.relpath(f, path), consts, found).visit(tree)
+    # message.response() inside a handler answers the message(s) that handler listens to
+    handlers = {h: set(m for m in msgs if good(m)) for h, msgs in pairs.items()}
+    for msg, recs in found["listens"].items():
+        for r in recs:
+            if r.get("handler"):
+                handlers.setdefault(r["handler"], set()).add(msg)
+    for r in found.pop("responses"):
+        for msg in sorted(handlers.get(r["func"], ())):
+            rec = {"file": r["file"], "line": r["line"], "how": "response"}
+            if r["data"]:
+                rec["data"] = r["data"]
+            found["emits"].setdefault(msg + ".response", []).append(rec)
+    return found, len(files)
+
+
+# ----------------------------------------------------------------------------- JavaScript
+
+JS_EMIT = re.compile(r"""\b(?:emit|send|busSend|sendBus|publish)\(\s*['"]([^'"\s]+)['"]""")
+JS_LISTEN = re.compile(r"""\b(?:on|once|onBus|busOn|subscribe|addBusListener)\(\s*['"]([^'"\s]+)['"]""")
+#: `case "ovos.kiosk.status":` in a switch over a bus message's type (Emkay's app.js)
+JS_CASE = re.compile(r"""\bcase\s+['"]([^'"\s]+)['"]\s*:""")
+
+
+def scan_js(path, found):
+    n = 0
+    for f in walk(path, (".js", ".mjs", ".ts")):
+        if f.endswith(".d.ts"):
+            continue
+        if os.path.getsize(f) > 400_000:       # built bundles
+            continue
+        n += 1
+        rel = os.path.relpath(f, path)
+        for i, line in enumerate(read(f).splitlines(), 1):
+            for m in JS_EMIT.finditer(line):
+                if good(m.group(1)):
+                    found["emits"].setdefault(m.group(1), []).append({"file": rel, "line": i, "how": "js"})
+            for m in list(JS_LISTEN.finditer(line)) + list(JS_CASE.finditer(line)):
+                if good(m.group(1)):
+                    found["listens"].setdefault(m.group(1), []).append({"file": rel, "line": i, "how": "js"})
+    return n
+
+
+# ----------------------------------------------------------------------------- settings
+
+def files_named(path, name):
+    return [f for f in glob.glob(os.path.join(path, "**", name), recursive=True)
+            if not set(os.path.relpath(f, path).split(os.sep)) & SKIP_DIRS]
+
+
+def controlpanel(path):
+    """The control-panel page (controlpanel.json, its English texts beside it in locale/en-US):
+    its form fields, and the bus messages the page sends."""
+    fields, sends = [], {}
+    for f in files_named(path, "controlpanel.json"):
+        if os.sep + "locale" + os.sep in f:
+            continue
+        try:
+            page = json.loads(read(f))
+        except ValueError:
+            continue
+        texts = {}
+        for loc in glob.glob(os.path.join(os.path.dirname(f), "**", "locale", "en-*", "controlpanel.json"),
+                             recursive=True) + glob.glob(os.path.join(path, "**", "locale", "en-*", "controlpanel.json"),
+                                                         recursive=True):
+            try:
+                texts.update(json.loads(read(loc)))
+            except ValueError:
+                pass
+
+        def text(v):
+            if isinstance(v, dict):
+                return v.get("label") or texts.get(v.get("key"), v.get("key"))
+            return texts.get(v, v) if isinstance(v, str) else v
+
+        def walk_page(node, save=None):
+            if isinstance(node, dict):
+                save = node.get("save", save)
+                for k in ("query", "send"):
+                    v = node.get(k)
+                    if isinstance(v, str) and good(v):
+                        sends.setdefault(v, {"how": k, "file": os.path.relpath(f, path)})
+                if isinstance(node.get("fields"), list):
+                    for fl in node["fields"]:
+                        if isinstance(fl, dict) and fl.get("name"):
+                            fields.append({
+                                "name": fl["name"], "type": fl.get("type", "text"),
+                                "default": fl.get("default", fl.get("value")),
+                                "label": text(fl.get("label")), "hint": text(fl.get("hint")),
+                                "options": [o.get("value") for o in fl.get("options", []) if isinstance(o, dict)],
+                                "where": "skill settings" if (save or {}).get("settings") else
+                                         ("mycroft.conf " + str((save or {}).get("config")) if (save or {}).get("config")
+                                          else json.dumps(save) if save else None),
+                                "source": "controlpanel.json"})
+                for v in node.values():
+                    walk_page(v, save)
+            elif isinstance(node, list):
+                for v in node:
+                    walk_page(v, save)
+        walk_page(page)
+    return fields, sends
+
+
+def settingsmeta(path):
+    out = []
+    for f in files_named(path, "settingsmeta.json") + files_named(path, "settingsmeta.yaml"):
+        try:
+            data = json.loads(read(f)) if f.endswith(".json") else yaml.safe_load(read(f))
+        except Exception:
+            continue
+        for sec in ((data or {}).get("skillMetadata") or {}).get("sections", []):
+            for fl in sec.get("fields", []):
+                if fl.get("name"):
+                    out.append({"name": fl["name"], "type": fl.get("type", "text"), "default": fl.get("value"),
+                                "label": fl.get("label"), "options": [o.split("|")[-1] for o in
+                                                                       str(fl.get("options", "")).split(";") if o],
+                                "where": "skill settings", "source": "settingsmeta"})
+    return out
+
+
+# ----------------------------------------------------------------------------- locale, docs, icon
+
+def locale(path):
+    langs, intents, vocs, dialogs = set(), {}, set(), set()
+    for loc in files_named(path, "locale"):
+        if not os.path.isdir(loc):
+            continue
+        for d in sorted(os.listdir(loc)):
+            full = os.path.join(loc, d)
+            if not os.path.isdir(full) or not re.fullmatch(r"[a-z]{2,3}(-[a-zA-Z]{2,4})?", d):
+                continue
+            langs.add(d)
+            for f in glob.glob(os.path.join(full, "**", "*"), recursive=True):
+                base, ext = os.path.splitext(os.path.basename(f))
+                if ext == ".intent":
+                    intents.setdefault(base, set()).add(d)
+                elif ext in (".voc", ".entity"):
+                    vocs.add(base)
+                elif ext == ".dialog":
+                    dialogs.add(base)
+    return {"languages": sorted(langs), "intent_files": {k: sorted(v) for k, v in sorted(intents.items())},
+            "vocs": len(vocs), "dialogs": len(dialogs)}
+
+
+def busdoc(path):
+    """docs/bus.yaml – the repo's own description of its bus messages, or None."""
+    f = os.path.join(path, "docs", "bus.yaml")
+    if not os.path.exists(f):
+        return None
+    try:
+        data = yaml.safe_load(read(f)) or {}
+    except yaml.YAMLError as e:
+        return {"error": str(e).splitlines()[0]}
+    return {"emits": data.get("emits") or {}, "listens": data.get("listens") or {},
+            "about": data.get("about"), "note": data.get("note")}
+
+
+def specs(path):
+    out = []
+    for name in ("SPEC.md", "LENDING.md", "PROTOCOL.md", "ARCHITECTURE.md"):
+        if os.path.exists(os.path.join(path, name)):
+            out.append(name)
+    for f in sorted(glob.glob(os.path.join(path, "docs", "*.md"))):
+        out.append(os.path.relpath(f, path))
+    return out
+
+
+def icon(full, path, branch):
+    readme = read(os.path.join(path, "README.md"))
+    m = re.search(r"<img[^>]*src=['\"]([^'\"]+)['\"]", readme.split("\n", 1)[0])
+    src = m.group(1) if m else ("icon.png" if os.path.exists(os.path.join(path, "icon.png")) else None)
+    if src and not re.match(r"https?:", src):
+        src = f"https://raw.githubusercontent.com/{full}/{branch}/{src.lstrip('./')}"
+    return src
+
+
+def icon_file(path):
+    """The repo's own icon file (the README header's, else icon.png), relative to the repo."""
+    readme = read(os.path.join(path, "README.md"))
+    m = re.search(r"<img[^>]*src=['\"]([^'\"]+)['\"]", readme.split("\n", 1)[0])
+    if m:
+        src = re.sub(r"^https://raw\.githubusercontent\.com/[^/]+/[^/]+/[^/]+/", "", m.group(1)).lstrip("./")
+        if os.path.exists(os.path.join(path, src)):
+            return src
+    for name in ("icon.png", "icon.svg", "controlpanel.svg"):
+        found = files_named(path, name)
+        if found:
+            return os.path.relpath(found[0], path)
+    return None
+
+
+def config_files(path):
+    """mycroft.conf fragments a repo ships (Emkay's and Emkay Home's own configuration)."""
+    out = []
+    for f in files_named(path, "mycroft.conf") + files_named(path, "*.mycroft.conf"):
+        try:
+            data = json.loads(re.sub(r"^\s*//.*$", "", read(f), flags=re.M))
+        except ValueError:
+            continue
+        out.append({"file": os.path.relpath(f, path), "data": data})
+    return out
+
+
+def scan(repo, path):
+    rel_head = sh("git", "log", "-1", "--format=%H %cs", cwd=path).split()
+    found, py_files = scan_python(path)
+    js_files = scan_js(path, found)
+    cp_fields, cp_sends = controlpanel(path)
+    return {
+        **repo,
+        "commit": rel_head[0] if rel_head else None,
+        "date": rel_head[1] if len(rel_head) > 1 else None,
+        "pyproject": pyproject(path, repo["name"]),
+        "files": {"python": py_files, "js": js_files},
+        "emits": found["emits"], "listens": found["listens"], "dynamic": found["dynamic"],
+        "listens_suffix": found["suffixes"],
+        "intents": found["intents"], "dialogs_spoken": sorted(found["dialogs"]),
+        "settings_read": found["settings_read"],
+        "settings": cp_fields + settingsmeta(path),
+        "controlpanel_sends": cp_sends,
+        "locale": locale(path),
+        "busdoc": busdoc(path),
+        "specs": specs(path),
+        "icon": icon_file(path),
+        "config": config_files(path),
+        "readme_first": re.sub(r"<[^>]+>", "", read(os.path.join(path, "README.md")).split("\n", 1)[0]).strip("# ").strip(),
+    }
+
+
+def sources():
+    """The repos to read, from sources.yaml: whole orgs (minus skip) and extra repos."""
+    out = []
+    for org in SOURCES.get("orgs", []):
+        for r in org_repos(org):
+            if r["name"] not in SOURCES.get("skip", []):
+                r["family"] = "emkay-voice"
+                out.append(r)
+    for extra in SOURCES.get("extra", []):
+        r = repo_info(extra["repo"])
+        if r:
+            r["family"] = "extra"
+            r["why"] = extra.get("why")
+            out.append(r)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dir", default="/tmp/technical-manual-repos")
+    ap.add_argument("--only", nargs="*", help="only these repo names")
+    ap.add_argument("--local", nargs="*", help="read these checkouts as they are")
+    ap.add_argument("--out", default=os.path.join(ROOT, "data", "catalog.json"))
+    args = ap.parse_args()
+    os.makedirs(args.dir, exist_ok=True)
+    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+
+    repos = []
+    if args.local:
+        for p in args.local:
+            p = os.path.abspath(os.path.expanduser(p))
+            url = sh("git", "remote", "get-url", "origin", cwd=p)
+            full = re.sub(r"(\.git)?$", "", url.split("github.com/")[-1]) if "github.com/" in url else os.path.basename(p)
+            r = {"name": os.path.basename(p), "full": full, "about": "", "topics": [], "branch": "main",
+                 "family": "extra" if not full.startswith("emkay-voice/") else "emkay-voice"}
+            repos.append(scan(r, p) | {"path": p})
+    else:
+        for r in sources():
+            if args.only and r["name"] not in args.only:
+                continue
+            print("·", r["full"], file=sys.stderr)
+            path = fetch(r["full"], args.dir)
+            repos.append(scan(r, path) | {"path": path})
+
+    catalog = {"made": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+               "repos": sorted(repos, key=lambda r: r["name"].lower())}
+    with open(args.out, "w", encoding="utf-8") as f:
+        json.dump(catalog, f, ensure_ascii=False, indent=1, default=list)
+    n_msgs = len({m for r in repos for m in list(r["emits"]) + list(r["listens"])})
+    print(f"Read {len(repos)} repos: {n_msgs} bus messages -> {os.path.relpath(args.out)}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

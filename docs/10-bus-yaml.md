@@ -1,0 +1,85 @@
+# 10. docs/bus.yaml
+
+Every emkay-voice repo that uses the bus has a `docs/bus.yaml` that
+describes the messages it sends and hears. The rule and the format are in
+the design guide,
+[guide/bus.md](https://github.com/emkay-voice/design/blob/main/guide/bus.md).
+This chapter covers how the manual uses the file.
+
+## Why a file next to the code
+
+The code shows *which* messages a repo sends and hears, but not what they
+mean, what their data is, or names that are built while the code runs. The
+description lives in the repo that owns the messages, so it changes in the
+same commit as the code. The manual reads it every night and compares it
+with the code.
+
+## The format, in short
+
+```yaml
+# docs/bus.yaml
+emits:                          # what this repo sends
+  ovos.home.changed:
+    when: a device's state changed (from the hub, or after a set)
+    data:
+      devices: "{id: {capability: value}} – only what changed"
+listens:                        # what this repo hears and answers
+  ovos.home.set:
+    does: changes devices – absolute or relative values, checked against each capability
+    data:
+      changes: "{device id: {capability: value}}"
+      transition_ms: optional
+    reply: "{ok, results: [{id, ok, error?}]}"
+  ovos.phal.sensor.get:
+    does: answers with the browser's sensors
+    owner: emkay                # an Emkay message under a name OVOS also uses
+```
+
+| Key | Under | Means |
+|---|---|---|
+| `when` | `emits` | when the repo sends it (required) |
+| `does` | `listens` | what the repo does with it (required) |
+| `data` | both | the data: `{key: meaning}`, or one line |
+| `reply` | `listens` | what `<message>.response` carries |
+| `example` | both | one message as JSON |
+| `owner: emkay` | both | an Emkay message under an OVOS-like prefix, so it isn't shown as OpenVoiceOS' |
+
+OpenVoiceOS' own messages that the repo sends or hears (`speak`,
+`recognizer_loop:utterance`, …) are listed too, with a line on what the repo
+does with them. What they are is in OVOS'
+[message spec](https://openvoiceos.github.io/message_spec/).
+
+The messages a repo's control-panel page sends (`query` and `send` in
+`controlpanel.json`) are heard by the repo, so they go under `listens`. A
+message whose name is built while the code runs is written out:
+`ovos.teacher.{id}.learners` for a pattern, or each name it can be.
+
+## Drafting one
+
+```sh
+python tools/draft_bus.py ~/path/to/repo          # prints a draft
+python tools/draft_bus.py ~/path/to/repo --write  # writes docs/bus.yaml
+```
+
+The draft lists every message the code sends and hears. Where the repo's
+own Markdown already describes a message in a table (a row that starts with
+the message in backticks, as in peers' and the home's `SPEC.md`), the text,
+data and reply are taken from there. Everything else gets `TODO`, and the
+names built while running are listed in a comment at the top. An existing
+file is kept, and only what it lacks is added. Read the draft through
+before you commit it.
+
+## What the Health page checks
+
+| Finding | Means |
+|---|---|
+| no docs/bus.yaml | the repo uses the bus and has no description |
+| sent / heard in the code, not in docs/bus.yaml | a message is missing from the description |
+| in docs/bus.yaml, not seen in the code | the description has an old message, or one the code builds while running (then it is only *to look at*) |
+| with no description | `when` / `does` is missing or `TODO` |
+| its control-panel page sends it, but nobody listens | a button or block on the repo's control-panel page that nothing answers |
+| sent, but nobody in the family listens | may be right: a message for something outside the family |
+| heard, but nobody in the family sends it | may be right: sent by OVOS, a GUI or the user's own automations |
+
+The design audit reports a repo that has no `docs/bus.yaml`. The Health page
+reports what is inside it.

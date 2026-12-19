@@ -1,0 +1,16 @@
+# The repos the technical manual is made from (tools/scan.py).
+
+# Every repo in these orgs that isn't archived.
+orgs:
+  - emkay-voice
+
+# Left out: no code, or not part of Emkay.
+skip:
+  - media            # videos and sound
+  - emkay-capsule    # a 3D-printed enclosure
+  - .github
+
+# Repos outside emkay-voice that Emkay uses.
+extra:
+  - repo: andlo/ovos-common-reading-pipeline-plugin
+    why: Emkay's reading pipeline (common reading) – a dependency of Emkay and Emkay Home
