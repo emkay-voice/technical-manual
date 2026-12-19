@@ -426,6 +426,10 @@ class PyScan(ast.NodeVisitor):
         if fname == "Message" and first is not None and not handed:
             data = args[1] if len(args) > 1 else kw.get("data")
             self.names(first, line, "Message", "emits", data=data_keys(data))
+        elif fname == "send" and "bus" in recv and first is not None:
+            # a bus wrapper's send(type, data) (Emkay Terminal's host.bus())
+            data = args[1] if len(args) > 1 else kw.get("data")
+            self.names(first, line, "bus.send", "emits", data=data_keys(data))
         elif fname in ("forward", "reply") and first is not None:
             data = args[1] if len(args) > 1 else kw.get("data")
             self.names(first, line, fname, "emits", data=data_keys(data))
