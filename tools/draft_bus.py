@@ -69,8 +69,19 @@ def clean(text):
     return re.sub(r"\s+", " ", re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text.replace("`", ""))).strip()
 
 
-def entry(name, found, rows, side):
+def from_code(recs, docs, side, handlers=()):
+    """The handler's docstring (hears), or the docstring of the function that sends it."""
+    key = "handler" if side == "listens" else "in"
+    names = [r.get(key) for r in recs] + (list(handlers) if side == "listens" else [])
+    for f in names:
+        if f and f != "lambda" and docs.get(f):
+            return docs[f]
+    return ""
+
+
+def entry(name, found, rows, side, docs=None, handlers=None):
     data, text, reply = rows.get(name, ("", "", ""))
+    text = text or from_code(found.get(name, []), docs or {}, side, (handlers or {}).get(name, ()))
     keys = sorted({k for r in found.get(name, []) for k in (r.get("data") or [])})
     e = {("when" if side == "emits" else "does"): clean(text) or "TODO"}
     if data and data not in ("–", "-"):
@@ -91,7 +102,7 @@ def draft(path):
     for side in ("emits", "listens"):
         for name in sorted(found[side]):
             if name not in out[side]:
-                out[side][name] = entry(name, found[side], rows, side)
+                out[side][name] = entry(name, found[side], rows, side, found["func_docs"], found["msg_handlers"])
     for d in found["dynamic"]:
         out.setdefault("note", "")
     names = [f'{d["file"]}:{d["line"]} {d["expr"]}' for d in found["dynamic"]]

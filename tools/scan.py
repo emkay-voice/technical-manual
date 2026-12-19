@@ -162,6 +162,9 @@ def pyproject(path, name):
 
 # ----------------------------------------------------------------------------- Python
 
+#: a call whose name has one of these sends the Message it is given (emit, wait_for_response, ask …)
+SENDERS = ("emit", "send", "ask", "wait", "forward", "publish", "request", "query", "post", "reply", "response", "put")
+
 #: one-word names that are real OVOS messages (other one-word strings are not messages)
 BARE = {"speak", "complete_intent_failure", "stop"}
 
@@ -251,6 +254,7 @@ class PyScan(ast.NodeVisitor):
         self.rel, self.consts, self.found = rel, consts, found
         self.scopes = [{}]      # local names -> [strings], innermost last
         self.funcs = []         # the function names we are inside
+        self.calls = []         # the calls we are inside the arguments of
 
     # -- resolving a name expression to the strings it can be
     def lookup(self, name):
@@ -310,7 +314,7 @@ class PyScan(ast.NodeVisitor):
 
     # -- recording
     def add(self, what, name, **extra):
-        rec = {"file": self.rel, "line": extra.pop("line")}
+        rec = {"file": self.rel, "line": extra.pop("line"), "in": self.funcs[-1] if self.funcs else None}
         rec.update({k: v for k, v in extra.items() if v})
         self.found[what].setdefault(name, []).append(rec)
 
@@ -395,7 +399,10 @@ class PyScan(ast.NodeVisitor):
         line = node.lineno
         first = args[0] if args else kw.get("msg_type")
 
-        if fname == "Message" and first is not None:
+        outer = (self.calls[-1] or "").lower() if self.calls else ""
+        # Message(...) handed straight to a handler (self.handle_set(Message(…))) is never on the bus
+        handed = outer and outer != "message" and not any(w in outer for w in SENDERS)
+        if fname == "Message" and first is not None and not handed:
             data = args[1] if len(args) > 1 else kw.get("data")
             self.names(first, line, "Message", "emits", data=data_keys(data))
         elif fname in ("forward", "reply") and first is not None:
@@ -436,7 +443,11 @@ class PyScan(ast.NodeVisitor):
         elif fname == "get" and recv.endswith("settings") and args:
             for v in self.resolve(args[0]) or []:
                 self.found["settings_read"].setdefault(v, {"file": self.rel, "line": line})
-        self.generic_visit(node)
+        self.visit(node.func)
+        self.calls.append(fname)
+        for a in list(node.args) + [k.value for k in node.keywords]:
+            self.visit(a)
+        self.calls.pop()
 
     def visit_Subscript(self, node):
         if ast.unparse(node.value).endswith("self.settings"):
@@ -451,7 +462,7 @@ class PyScan(ast.NodeVisitor):
 
 def scan_python(path):
     found = {"emits": {}, "listens": {}, "dynamic": [], "intents": {}, "dialogs": {},
-             "settings_read": {}, "responses": [], "suffixes": {}}
+             "settings_read": {}, "responses": [], "suffixes": {}, "func_docs": {}, "msg_handlers": {}}
     files = list(walk(path, ".py"))
     trees = []
     for f in files:
@@ -460,10 +471,21 @@ def scan_python(path):
         except (SyntaxError, ValueError):
             continue
     consts, pairs = constants(t for _, t in trees)
+    for _, tree in trees:
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                doc = ast.get_docstring(n)
+                if doc:
+                    first = re.split(r"(?<=[.!?])\s|\n\s*\n", doc.strip(), maxsplit=1)[0]
+                    found["func_docs"].setdefault(n.name, " ".join(first.split()))
     for f, tree in trees:
         PyScan(os.path.relpath(f, path), consts, found).visit(tree)
     # message.response() inside a handler answers the message(s) that handler listens to
     handlers = {h: set(m for m in msgs if good(m)) for h, msgs in pairs.items()}
+    found["msg_handlers"] = {}
+    for h, msgs in pairs.items():
+        for m in msgs:
+            found["msg_handlers"].setdefault(m, []).append(h)
     for msg, recs in found["listens"].items():
         for r in recs:
             if r.get("handler"):
