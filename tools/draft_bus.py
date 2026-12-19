@@ -56,7 +56,7 @@ def table_rows(path):
                     continue
                 if h.startswith("data"):
                     data = c
-                elif h.startswith("respon") and c.startswith("`{"):
+                elif h.startswith("respon") or h.startswith("answer") or h.startswith("reply"):
                     reply = c
                 else:
                     text = (text + "; " if text else "") + c
@@ -66,7 +66,12 @@ def table_rows(path):
 
 
 def clean(text):
-    return re.sub(r"\s+", " ", re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text.replace("`", ""))).strip()
+    text = re.sub(r"\s+", " ", re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text.replace("`", ""))).strip()
+    text = text.replace(" - ", " – ").rstrip(".")
+    # a line, not a sentence: "Answer a search" -> "answer a search" (names and acronyms kept)
+    if text[:1].isupper() and not text[:2].isupper() and not re.match(r"[A-Z][a-z]+[A-Z]", text):
+        text = text[0].lower() + text[1:]
+    return text
 
 
 def from_code(recs, docs, side, handlers=()):
@@ -81,7 +86,7 @@ def from_code(recs, docs, side, handlers=()):
 
 def entry(name, found, rows, side, docs=None, handlers=None):
     data, text, reply = rows.get(name, ("", "", ""))
-    text = text or from_code(found.get(name, []), docs or {}, side, (handlers or {}).get(name, ()))
+    text = text or clean(from_code(found.get(name, []), docs or {}, side, (handlers or {}).get(name, ())))
     keys = sorted({k for r in found.get(name, []) for k in (r.get("data") or [])})
     e = {("when" if side == "emits" else "does"): clean(text) or "TODO"}
     if data and data not in ("–", "-"):
