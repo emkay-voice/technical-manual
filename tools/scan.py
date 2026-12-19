@@ -595,7 +595,8 @@ def helpers(trees):
 
 def scan_python(path):
     found = {"emits": {}, "listens": {}, "dynamic": [], "intents": {}, "dialogs": {},
-             "settings_read": {}, "responses": [], "suffixes": {}, "func_docs": {}, "msg_handlers": {}}
+             "settings_read": {}, "responses": [], "suffixes": {}, "func_docs": {}, "msg_handlers": {},
+             "prefixes": []}
     files = list(walk(path, ".py"))
     trees = []
     for f in files:
@@ -676,6 +677,20 @@ JS_EMIT = re.compile(r"""\b(?:emit|send|busSend|sendBus|publish)\(\s*['"]([^'"\s
 JS_LISTEN = re.compile(r"""\b(?:on|once|onBus|busOn|subscribe|addBusListener)\(\s*['"]([^'"\s]+)['"]""")
 #: `case "ovos.kiosk.status":` in a switch over a bus message's type (Emkay's app.js)
 JS_CASE = re.compile(r"""\bcase\s+['"]([^'"\s]+)['"]\s*:""")
+
+
+#: a string that is the start of message names ("ovos.screen.settings."): code that dispatches on it
+#: (topic.startswith(PREFIX), handlers[PREFIX + "get"]) hears every name under it
+PREFIX_RE = re.compile(r"""["']((?:ovos|mycroft|emkay|system|gui|hive)[\w-]*(?:\.[\w-]+)+\.)["']""")
+
+
+def scan_prefixes(path, found):
+    for f in list(walk(path, ".py")) + list(walk(path, (".js", ".mjs", ".ts"))):
+        if f.endswith(".d.ts") or os.path.getsize(f) > 400_000:
+            continue
+        for m in PREFIX_RE.finditer(read(f) or ""):
+            if m.group(1) not in found["prefixes"]:
+                found["prefixes"].append(m.group(1))
 
 
 def scan_js(path, found):
@@ -861,6 +876,7 @@ def scan(repo, path):
     rel_head = sh("git", "log", "-1", "--format=%H %cs", cwd=path).split()
     found, py_files = scan_python(path)
     js_files = scan_js(path, found)
+    scan_prefixes(path, found)
     cp_fields, cp_sends = controlpanel(path)
     return {
         **repo,
@@ -870,6 +886,7 @@ def scan(repo, path):
         "files": {"python": py_files, "js": js_files},
         "emits": found["emits"], "listens": found["listens"], "dynamic": found["dynamic"],
         "listens_suffix": found["suffixes"],
+        "prefixes": sorted(found["prefixes"]),
         "intents": found["intents"], "dialogs_spoken": sorted(found["dialogs"]),
         "settings_read": found["settings_read"],
         "settings": cp_fields + settingsmeta(path),

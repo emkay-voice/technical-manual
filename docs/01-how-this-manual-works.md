@@ -34,7 +34,9 @@ word in every page, and groups what it finds by where it is.
 
 A message whose name is built while the code runs (`f"ovos.peers.{kind}"`,
 a name passed in from elsewhere) can't be read from the code. The scanner
-follows constants, lists and loops of names, and f-strings it can work out
+follows constants, lists, loops and comprehensions of names, what a method
+returns (`{**self._kiosk_handlers(), …}`), `match`/`case` on a message's
+type, and f-strings it can work out
 (an unknown part is shown as `{…}`); what is left is listed on the
 component's page under *Names made while running* – and the repo's
 `docs/bus.yaml` names them. The [Health](https://emkay.ai/technical-manual/health.html) page shows where

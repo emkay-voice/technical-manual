@@ -33,6 +33,16 @@ jobs:
         run: |
           python tools/build.py
           python tools/health_summary.py >> "$GITHUB_STEP_SUMMARY"
+      # The findings as an issue in each repo they are about (label technical-manual), kept up to date and
+      # closed when all agree (tools/issues.py). Nightly and when run by hand. Needs the secret ISSUES_TOKEN:
+      # a token that may write issues in the emkay-voice repos (fine-grained: Issues read and write).
+      - name: Issues in the repos
+        if: github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ secrets.ISSUES_TOKEN }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "no ISSUES_TOKEN: no issues made"; exit 0; }
+          python tools/issues.py --apply | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

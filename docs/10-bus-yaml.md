@@ -84,3 +84,22 @@ before you commit it.
 
 The design audit reports a repo that has no `docs/bus.yaml`. The Health page
 reports what is inside it.
+
+A message heard by its prefix – code that takes every
+`ovos.screen.settings.*` (`topic.startswith("ovos.screen.settings.")`,
+`handlers[PREFIX + "get"]`) – counts as heard when the code has that prefix
+as a string.
+
+## An issue in the repo
+
+Every night the findings to fix (the table's first five kinds; the last
+two are only notes) become an issue in the repo they are about, labelled
+`technical-manual`: what doesn't agree, how to put it right, and a link to
+the repo's page and its Health entry. The next night's check keeps the
+issue up to date, and closes it when the code and `docs/bus.yaml` agree.
+So anyone in the organisation can pick an issue with that label and fix the
+repo – there is nothing to do on the issue itself.
+
+`tools/issues.py` does it (without `--apply` it only says what it would
+do). The workflow needs the secret `ISSUES_TOKEN`, a token that may write
+issues in the emkay-voice repos.

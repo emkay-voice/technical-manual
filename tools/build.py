@@ -787,7 +787,8 @@ def health(fam):
         if items:
             shown = ", ".join(f"<code>{esc(i)}</code>" for i in items[:12])
             more = f' <span class="meta">+{len(items) - 12}</span>' if len(items) > 12 else ""
-            out.append({"repo": repo, "what": what, "level": level, "count": len(items), "html": shown + more})
+            out.append({"repo": repo, "what": what, "level": level, "count": len(items), "html": shown + more,
+                        "items": list(items)})
 
     for name, r in sorted(fam.repos.items()):
         uses_bus = r["emits"] or r["listens"] or r["dynamic"]
@@ -813,7 +814,9 @@ def health(fam):
             gone = sorted(m for m in documented - code
                           if not any(pattern(c) and pattern(c).match(m) for c in code)
                           and not (pattern(m) and any(pattern(m).match(c) for c in code))
-                          and not any(m.endswith("." + x) for x in suffixes))
+                          and not any(m.endswith("." + x) for x in suffixes)
+                          # heard by its prefix (topic.startswith("ovos.screen.settings."))
+                          and not (side == "listens" and any(m.startswith(x) for x in r.get("prefixes") or [])))
             add(name, f"in docs/bus.yaml as {label}, not seen in the code" +
                 (" (the code also builds names while running – check them)" if r["dynamic"] else ""),
                 gone, "note" if r["dynamic"] else "warn")
