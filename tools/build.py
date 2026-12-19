@@ -338,7 +338,10 @@ class Family:
 
     def description(self, m, repo=None, side=None):
         docs = self.msgs[m]["doc"]
-        order = ([(repo, side)] if repo else []) + [k for k in docs if k[1] == "emits"] + list(docs)
+        # a request (it has an answer) is best said by the one that answers it; an event by its sender
+        request = (m + ".response") in self.msgs or any(isinstance(i, dict) and i.get("reply") for i in docs.values())
+        first = "listens" if request else "emits"
+        order = ([(repo, side)] if repo else []) + [k for k in docs if k[1] == first] + list(docs)
         for k in order:
             info = docs.get(k)
             if info:
