@@ -251,8 +251,9 @@ def data_keys(node):
 class PyScan(ast.NodeVisitor):
     """Reads one file. Findings go into the shared `found` dict."""
 
-    def __init__(self, rel, consts, found):
+    def __init__(self, rel, consts, found, attrs=None):
         self.rel, self.consts, self.found = rel, consts, found
+        self.attrs = attrs or consts   # for self.X: a subclass's value in another file wins
         self.scopes = [{}]      # local names -> [strings], innermost last
         self.funcs = []         # the function names we are inside
         self.calls = []         # the calls we are inside the arguments of
@@ -273,7 +274,7 @@ class PyScan(ast.NodeVisitor):
         if isinstance(node, ast.Name):
             return self.lookup(node.id)
         if isinstance(node, ast.Attribute):
-            return self.consts.get(node.attr)
+            return self.attrs.get(node.attr)
         if isinstance(node, ast.IfExp):
             a, b = self.resolve(node.body), self.resolve(node.orelse)
             return (a or []) + (b or []) or None
@@ -486,10 +487,18 @@ def scan_python(path):
                 if doc:
                     first = re.split(r"(?<=[.!?])\s|\n\s*\n", doc.strip(), maxsplit=1)[0]
                     found["func_docs"].setdefault(n.name, " ".join(first.split()))
+    per_file = {f: constants([tree])[0] for f, tree in trees}
     for f, tree in trees:
-        # a constant defined in this file wins over one of the same name elsewhere
-        local, _ = constants([tree])
-        PyScan(os.path.relpath(f, path), {**consts, **local}, found).visit(tree)
+        # a module constant defined in this file wins over one of the same name elsewhere;
+        # self.X set here and in another file (a subclass's BUS = "ludo") takes the other file's
+        local = per_file[f]
+        others = {}
+        for g, c in per_file.items():
+            if g != f:
+                for k, v in c.items():
+                    others.setdefault(k, []).extend(x for x in v if x not in others.get(k, []))
+        attrs = {**consts, **local, **{k: v for k, v in others.items() if k in local}}
+        PyScan(os.path.relpath(f, path), {**consts, **local}, found, attrs).visit(tree)
     # message.response() inside a handler answers the message(s) that handler listens to
     # pairs whose first is a whole message name ("ovos.home.get"), not a part ("stop" in a loop)
     pairs = {h: {m for m in msgs if good(m) and ("." in m or ":" in m)} for h, msgs in pairs.items()}
