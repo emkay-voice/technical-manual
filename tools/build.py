@@ -306,6 +306,9 @@ class Family:
 
     def senders(self, m):
         out = set(self.msgs[m]["emits"])
+        # <message>.response comes from whoever hears <message>, also when a wrapper answers
+        if m.endswith(".response") and not out:
+            out = {x for x in self.listeners(m[:-len(".response")]) if x != PANEL}
         for rx, p in self.patterns:
             if rx.match(m):
                 out |= set(self.msgs[p]["emits"])

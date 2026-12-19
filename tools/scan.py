@@ -40,7 +40,8 @@ SOURCES = yaml.safe_load(open(os.path.join(ROOT, "sources.yaml"), encoding="utf-
 
 #: folders never read: tests, built and vendored code
 SKIP_DIRS = {"test", "tests", "node_modules", "build", "dist", "site", ".git", "__pycache__",
-             "venv", ".venv", "visage2", "vendor", "third_party"}
+             "venv", ".venv", "visage2", "vendor", "third_party",
+             "tools", "scripts", "examples"}   # build, test and CI scripts – not what runs
 #: a message name: dots or colons, no spaces (OVOS: "ovos.home.set", "recognizer_loop:utterance", "speak")
 NAME = re.compile(r"^[A-Za-z][\w\-]*([.:][\w\-{}]+)*$")
 
