@@ -312,8 +312,8 @@ class PyScan(ast.NodeVisitor):
                 if isinstance(v, ast.Constant):
                     parts.append([str(v.value)])
                 else:
-                    # "" is a default (teacher_id = ""), never a part of a real name
-                    r = [x for x in self.resolve(v.value) or [] if x]
+                    # a value that is only ever "" is a default (teacher_id = ""), not a part of a real name
+                    r = self.known(v.value)
                     parts.append(r[:60] if r else [placeholder(v.value)])
             return self.combine(parts)
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)) and len(node.generators) == 1:
@@ -357,12 +357,18 @@ class PyScan(ast.NodeVisitor):
             # TOPICS + tuple(…): one list after the other, not strings joined
             return (self.resolve(node.left) or []) + (self.resolve(node.right) or []) or None
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            a = [x for x in self.resolve(node.left) or [] if x] or [placeholder(node.left)]
-            b = [x for x in self.resolve(node.right) or [] if x] or [placeholder(node.right)]
+            a = self.known(node.left) or [placeholder(node.left)]
+            b = self.known(node.right) or [placeholder(node.right)]
             if a[0].startswith("{") and b[0].startswith("{"):
                 return None
             return self.combine([a[:60], b[:60]])
         return None
+
+    def known(self, node):
+        """resolve(), but a value that is only ever "" (a default: teacher_id = "") counts as unknown;
+        "" beside other values ("" if all else ".status") stays."""
+        r = self.resolve(node)
+        return r if r and any(r) else None
 
     @staticmethod
     def combine(parts):
