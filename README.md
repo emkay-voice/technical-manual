@@ -46,6 +46,10 @@ What belongs to OpenVoiceOS itself is linked, not repeated:
 [the OVOS technical manual](https://openvoiceos.github.io/ovos-technical-manual/)
 and [the OVOS message spec](https://openvoiceos.github.io/message_spec/).
 
+The same tools make [OVOS Atlas](https://emkay.ai/atlas/) – the whole
+OpenVoiceOS ecosystem and the community's skills and plugins, read from the
+code the same way every night.
+
 ## Building it
 
 ```sh

@@ -55,7 +55,7 @@ S = {
     "url": "https://emkay.ai/technical-manual/",
     "repo": "emkay-voice/technical-manual",
     "made_by": "emkay-voice",
-    "back": [["../manual/", "← the manual"], ["../", "← emkay.ai"]],
+    "back": [["../manual/", "← the manual"], ["../atlas/", "→ OVOS Atlas"], ["../", "← emkay.ai"]],
     "family": "the family",              # "nobody in the family listens"
     "the_family": "the Emkay family",    # "every repo the Emkay family is made of"
     "doc": "docs/bus.yaml",              # where a repo's messages are described
