@@ -16,7 +16,7 @@ with each one's details, is [Components](https://emkay.ai/technical-manual/compo
 | **Emkay Home** – the house's OpenVoiceOS | [emkay-home](https://github.com/emkay-voice/emkay-home) | Docker on a machine in the house; HA app | `https://<house>/` |
 | **My Emkay** – your Emkays as one | [my](https://github.com/emkay-voice/my), [ovos-PHAL-plugin-sync](https://github.com/emkay-voice/ovos-PHAL-plugin-sync) | each Emkay; a private GitHub repo as storage | my.emkay.ai |
 | Sharing with the house | [ovos-PHAL-plugin-peers](https://github.com/emkay-voice/ovos-PHAL-plugin-peers) | each Emkay and the house | – |
-| **The store** | [store](https://github.com/emkay-voice/store), fed by [andlo/ovos-klondike-mercantile](https://github.com/andlo/ovos-klondike-mercantile) | GitHub Pages; nightly tests in Actions | store.emkay.ai |
+| **The store** | [store](https://github.com/emkay-voice/store), fed by [emkay-voice/klondike](https://github.com/emkay-voice/klondike) | GitHub Pages; nightly tests in Actions | store.emkay.ai |
 | **Emkay Dev** | [dev](https://github.com/emkay-voice/dev) | – | dev.emkay.ai |
 | Emkay Blocks | [blocks](https://github.com/emkay-voice/blocks) | the browser | blocks.emkay.ai |
 | Emkay Code (VS Code extension) | [code](https://github.com/emkay-voice/code) | vscode.dev / VS Code | code.emkay.ai |
@@ -64,7 +64,7 @@ Only what Emkay actually uses:
 |---|---|
 | [andlo/ovos-common-reading-pipeline-plugin](https://github.com/andlo/ovos-common-reading-pipeline-plugin) | common reading – a dependency of Emkay and Emkay Home (read into this manual) |
 | [andlo/haos-ovos-addons](https://github.com/andlo/haos-ovos-addons) | the Home Assistant add-ons Emkay Home's HA app builds on |
-| [andlo/ovos-klondike-mercantile](https://github.com/andlo/ovos-klondike-mercantile) | the GitHub-wide OVOS skill directory that feeds the store |
+| [emkay-voice/klondike](https://github.com/emkay-voice/klondike) | the GitHub-wide OVOS skill directory that feeds the store |
 | [andlo/ha-ovos-integration](https://github.com/andlo/ha-ovos-integration) | the Home Assistant side of Emkay's HA link (an OVOS as a device in HA) |
 
 Everything else is OpenVoiceOS' own, installed from PyPI at the versions in

@@ -38,7 +38,7 @@ commit and files and builds the wheel in the browser.
 
 No one publishes to the store. A skill gets into the store when it is
 released on GitHub and PyPI, found by
-[Klondike](https://github.com/andlo/ovos-klondike-mercantile), and passes
+[Klondike](https://github.com/emkay-voice/klondike), and passes
 the nightly tests: it loads, its golden utterances reach it, and, for
 providers and plugins without examples, it makes no network calls a browser
 refuses. Skills are also tested on a real OVOS (as Emkay Home runs them),
