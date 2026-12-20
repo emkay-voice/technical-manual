@@ -1708,6 +1708,9 @@ def main():
         import universe
         data = universe.make(fam, lambda r: (r["pyproject"] or {}).get("kind") or "app / tool", PANEL)
         (SITE / "universe.json").write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        # following a sentence through OpenVoiceOS on the map (loaded only when someone does)
+        sim = universe.simulation(fam, data, lambda m: f"bus-{slug(namespace(m))}.html#{slug(m)}" if m in fam.msgs else None)
+        (SITE / "sim.json").write_text(json.dumps(sim, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         at = front.find("</p>", front.find("</h1>"))
         at = at + 4 if at >= 0 else 0
         front = front[:at] + universe.html(data) + front[at:]

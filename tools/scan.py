@@ -874,13 +874,18 @@ def lang_tag(d):
     return "-".join([parts[0].lower()] + [p.title() if len(p) == 4 else p.upper() for p in parts[1:]])
 
 
+#: how many of an intent's sentences the atlas keeps, for its simulation to compare a sentence with
+KEEP_SENTENCES = 25
+
+
 def samples(f):
-    """How many sentences an .intent file's templates expand to (ovos-spec-tools' expand); None without it."""
+    """(how many sentences an .intent file's templates expand to, an even spread of up to KEEP_SENTENCES of
+    them) with ovos-spec-tools' expand; None without it."""
     if ost is None:
         return None
     import logging
     import warnings
-    n = 0
+    n, every = 0, []
     quiet = logging.getLogger("ovos_spec_tools")
     level, quiet.level = quiet.level, logging.ERROR
     try:
@@ -890,12 +895,27 @@ def samples(f):
                 line = line.strip()
                 if line and not line.startswith("#"):
                     try:
-                        n += len(ost.expand(line))
+                        got = ost.expand(line)
                     except Exception:
                         return None
+                    n += len(got)
+                    every += got[:400]
     finally:
         quiet.level = level
-    return n
+    every = sorted(set(" ".join(s.lower().split()) for s in every if s and s.strip()), key=lambda s: (len(s), s))
+    # the six shortest (what people say), then the sentences that together hold the rest of the intent's
+    # words: each pick is the one that adds the most words not yet kept, for its length
+    keep = every[:6]
+    have = set(" ".join(keep).split())
+    pool = every[6:3000]
+    while pool and len(keep) < KEEP_SENTENCES:
+        best = max(pool, key=lambda s: (len(set(s.split()) - have) / (len(s.split()) + 1), -len(s)))
+        if not set(best.split()) - have and len(keep) >= KEEP_SENTENCES // 2:
+            break
+        keep.append(best)
+        have |= set(best.split())
+        pool.remove(best)
+    return n, keep
 
 
 def lint(path, loc):
@@ -917,7 +937,7 @@ def lint(path, loc):
 
 def locale(path):
     langs, intents, vocs, dialogs = set(), {}, set(), set()
-    examples, counts, findings = [], {}, {"errors": [], "warnings": []}
+    examples, counts, sentences, findings = [], {}, {}, {"errors": [], "warnings": []}
     for loc in files_named(path, "locale"):
         if not os.path.isdir(loc):
             continue
@@ -936,9 +956,10 @@ def locale(path):
                 if ext == ".intent":
                     intents.setdefault(base, set()).add(code)
                     if code == "en-US":
-                        n = samples(f)
-                        if n is not None:
-                            counts[base] = counts.get(base, 0) + n
+                        got = samples(f)
+                        if got is not None:
+                            counts[base] = counts.get(base, 0) + got[0]
+                            sentences[base] = sentences.get(base, []) + got[1]
                 elif ext in (".voc", ".entity"):
                     vocs.add(base)
                 elif ext == ".dialog":
@@ -951,6 +972,7 @@ def locale(path):
                         pass
     return {"languages": sorted(langs), "intent_files": {k: sorted(v) for k, v in sorted(intents.items())},
             "vocs": len(vocs), "dialogs": len(dialogs), "examples": examples, "samples": counts,
+            "sentences": sentences,
             "lint": findings if ost is not None else None}
 
 
@@ -1158,6 +1180,12 @@ def channels():
             if m:
                 pins[re.sub(r"[-_.]+", "-", m.group(1).lower())] = m.group(3).strip() or "any version"
         out[name] = {"url": url, "pins": pins}
+        if conf.get("pipeline"):
+            try:
+                with urllib.request.urlopen(conf["pipeline"].format(channel=name), timeout=30) as f:
+                    out[name]["pipeline"] = (json.load(f).get("intents") or {}).get("pipeline") or []
+            except (OSError, ValueError) as e:
+                print(f"the {name} channel's pipeline can't be read: {e}", file=sys.stderr)
     return out
 
 

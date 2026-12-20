@@ -223,6 +223,93 @@ def layout(nodes, edges, steps=700, keys=("x", "y")):
         x[keys[0]], x[keys[1]] = round(float(px), 1), round(float(py), 1)
 
 
+#: the messages a sentence's way through OpenVoiceOS goes by (OVOS-PIPELINE-1, OVOS-AUDIO-1 …)
+SIM_MSGS = {
+    "wake": "recognizer_loop:wakeword", "record": "recognizer_loop:record_begin",
+    "utterance": "ovos.utterance.handle", "legacy_utt": "recognizer_loop:utterance",
+    "matched": "ovos.intent.matched", "start": "ovos.intent.handler.start",
+    "complete": "ovos.intent.handler.complete", "unmatched": "ovos.intent.unmatched",
+    "failure": "complete_intent_failure", "query": "question:query",
+    "speak": "ovos.utterance.speak", "legacy_speak": "speak",
+    "out_start": "ovos.audio.output.started", "out_end": "ovos.audio.output.ended",
+    "handled": "ovos.utterance.handled",
+    "stop": "ovos.stop", "legacy_stop": "mycroft.stop",
+    "ocp_query": "ovos.common_play.query", "ocp_play": "ovos.common_play.play",
+}
+
+#: sentences to try, each going its own way through OpenVoiceOS
+EXAMPLES = ["what time is it", "what's the weather like tomorrow", "who is albert einstein", "play some jazz",
+            "stop", "make me a sandwich"]
+
+
+def simulation(fam, data, link):
+    """What the front page needs to follow a sentence through OpenVoiceOS (sim.json): the listener, the
+    core, the audio service and the bus; the plugins ovos-config's mycroft.conf picks (wake word, VAD,
+    STT, TTS, transformers); each channel's pipeline order; and the sentences each intent expands to.
+    A simulation from what the atlas has read – no OVOS runs."""
+    idx = {x["n"]: i for i, x in enumerate(data["nodes"])}
+    by_full = {fam.repos[n]["full"].lower(): n for n in fam.repos}
+    names = {}
+
+    def norm(s):
+        return re.sub(r"[-_.]+", "-", str(s).lower())
+
+    # a plugin's module name -> its repo: entry points first, then the package, then the repo's name
+    for n, r in sorted(fam.repos.items()):
+        for g, eps in ((r["pyproject"] or {}).get("entry_points") or {}).items():
+            if g != "console_scripts":
+                for k in eps:
+                    names.setdefault(norm(k), n)
+    for n, r in sorted(fam.repos.items()):
+        names.setdefault(norm((r["pyproject"] or {}).get("package") or ""), n)
+    for n in sorted(fam.repos):
+        names.setdefault(norm(n), n)
+
+    def find(mod):
+        if not mod:
+            return None
+        n = names.get(norm(mod)) or names.get(re.sub(r"-(high|medium|low)$", "", norm(mod)))
+        return idx.get(n) if n else None
+
+    def core(full):
+        return idx.get(by_full.get(full.lower(), ""))
+
+    conf = {}
+    oc = fam.repos.get(by_full.get("openvoiceos/ovos-config", ""), {})
+    for c in oc.get("config") or []:
+        if c["file"].endswith("mycroft.conf"):
+            conf = c["data"]
+            break
+    listener = conf.get("listener") or {}
+    ww = listener.get("wake_word") or "hey_mycroft"
+    ww_mod = ((conf.get("hotwords") or {}).get(ww) or {}).get("module")
+    vad_mod = (listener.get("VAD") or {}).get("module")
+    stt = (conf.get("stt") or {}).get("module")
+    tts = (conf.get("tts") or {}).get("module")
+    pipelines = {"": (conf.get("intents") or {}).get("pipeline") or []}
+    for ch, info in (getattr(fam, "channels", None) or {}).items():
+        if info.get("pipeline"):
+            pipelines[ch] = info["pipeline"]
+    skills = []
+    for n, r in sorted(fam.repos.items()):
+        sentences = (r.get("locale") or {}).get("sentences") or {}
+        if sentences and (r["pyproject"] or {}).get("kind") == "skill":
+            owner, repo = r["full"].split("/")
+            skills.append([idx[n], f"{repo.lower()}.{owner.lower()}", sentences])
+    return {
+        "listener": core("OpenVoiceOS/ovos-dinkum-listener"), "core": core("OpenVoiceOS/ovos-core"),
+        "audio": core("OpenVoiceOS/ovos-audio"), "bus": core("OpenVoiceOS/ovos-messagebus"),
+        "ww": [ww, find(ww_mod), ww_mod], "vad": [find(vad_mod), vad_mod],
+        "stt": [find(stt), stt], "tts": [find(tts), tts],
+        "utt": [[m, find(m)] for m in (conf.get("utterance_transformers") or {})],
+        "dialog": [[m, find(m)] for m in (conf.get("dialog_transformers") or {})],
+        "pipelines": pipelines,
+        "stages": {s: find(s) for s in sorted({s for p in pipelines.values() for s in p})},
+        "msgs": {k: [m, link(m)] for k, m in SIM_MSGS.items()},
+        "skills": skills,
+    }
+
+
 def chips(data):
     """The family buttons above the map, with their counts."""
     count = defaultdict(int)
@@ -252,6 +339,24 @@ CSS = """
 .u-bar .u-mode button { border:0; border-radius:0; padding:4px 13px; }
 .u-bar .u-mode button[aria-pressed=true] { background:var(--accent); color:#05070a; }
 .u-says { margin:6px 0 0; }
+.u-simbar { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin:0 0 10px; font-size:14px; }
+.u-simbar input { flex:1; min-width:240px; background:var(--card); color:var(--ink); border:1px solid var(--line);
+  border-radius:8px; padding:7px 11px; font:inherit; font-size:15px; }
+.u-examples { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:-2px 0 10px; font-size:13px; color:var(--muted); }
+.u-examples button { background:var(--card); color:var(--soft); border:1px solid var(--line); border-radius:999px; padding:2px 11px;
+  font:inherit; cursor:pointer; } .u-examples button:hover { border-color:#ffb347; color:var(--ink); }
+.u-simbar button { background:var(--accent); color:#05070a; border:0; border-radius:999px; padding:6px 15px; font:inherit;
+  font-weight:600; cursor:pointer; }
+.u-sim { position:absolute; top:10px; left:10px; width:min(360px, 74%); max-height:calc(100% - 20px); overflow:auto;
+  background:rgba(20,27,36,.97); border:1px solid var(--line); border-radius:10px; padding:12px 14px; font-size:13.5px; }
+.u-sim h3 { margin:0 26px 2px 0; font-size:15px; } .u-sim .u-close { position:absolute; top:6px; right:8px; background:none;
+  border:none; color:var(--muted); font-size:18px; cursor:pointer; }
+.u-sim .ctl { display:flex; gap:6px; margin:8px 0; } .u-sim .ctl button { background:var(--bg); color:var(--soft);
+  border:1px solid var(--line); border-radius:8px; padding:2px 10px; cursor:pointer; font:inherit; }
+.u-sim ol { margin:6px 0 0; padding-left:20px; } .u-sim li { margin:0 0 8px; color:var(--muted); cursor:pointer; }
+.u-sim li b { color:var(--soft); font-weight:600; } .u-sim li.on { color:var(--soft); } .u-sim li.on b { color:#ffb347; }
+.u-sim li code { font-size:11.5px; } .u-sim .guess { margin:8px 0 0; padding-top:8px; border-top:1px solid var(--line); color:var(--muted); }
+.u-sim .guess b { color:var(--soft); }
 .u-stage { position:relative; height:min(78vh, 760px); border:1px solid var(--line); border-radius:12px; overflow:hidden;
   background:radial-gradient(circle at 50% 50%, #0d1520 0%, #05070a 70%); touch-action:none; }
 .universe:fullscreen .u-stage { height:calc(100vh - 130px); }
@@ -277,6 +382,7 @@ JS = r"""<script>
   var D, N, E, adj = [], fams, W = 0, H = 0, dpr = 1;
   var view = {s: 1, x: 0, y: 0}, off = {}, owner = "", chan = "", types = {b: true, r: true, u: false}, mode = "bus";
   var hover = -1, sel = -1, active = false;
+  var S = null, simData = null;     // the sentence being followed, and sim.json
 
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
     return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); }
@@ -319,6 +425,7 @@ JS = r"""<script>
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
     var focus = sel >= 0 ? sel : hover, near = focus >= 0 ? neighbours(focus) : null;
+    if (S) { focus = -1; near = S.seen; }     // following a sentence: everything else steps back
     var style = {b: "rgba(34,167,240,", r: null, u: mode === "deps" ? "rgba(255,179,71," : "rgba(160,172,190,"};
     // the edges, faint, then the focused repo's on top
     (mode === "deps" ? ["u"] : ["u", "b", "r"]).forEach(function (t) {
@@ -334,8 +441,10 @@ JS = r"""<script>
     });
     ctx.globalAlpha = 1;
     var labels = [];
+    var way = S ? S.seen : null;
+    if (way) near = way;
     N.forEach(function (n, i) {
-      if (!shown(i)) return;
+      if (!shown(i) && !(way && way[i])) return;
       var x = sx(n), y = sy(n), rr = r(n);
       if (x < -20 || y < -20 || x > W + 20 || y > H + 20) return;
       ctx.globalAlpha = near && !near[i] ? 0.18 : 1;
@@ -354,6 +463,7 @@ JS = r"""<script>
       ctx.fillStyle = hub(n) ? "#fff" : "#c7d0dc"; ctx.fillText(name, l[1] + l[3] + 4, l[2]);
     });
     ctx.globalAlpha = 1;
+    if (S) drawSim();
   }
   var queued = false;
   function redraw() { if (!queued) { queued = true; requestAnimationFrame(function () { queued = false; draw(); }); } }
@@ -531,6 +641,248 @@ JS = r"""<script>
     if (i >= 0) { off[N[i].f] = false; owner = ""; chan = ""; sec.querySelector("#u-owner").value = ""; sec.querySelector("#u-chan").value = ""; centre(i); show(i); }
   });
 
+  // ---- follow a sentence: a simulation from the atlas' data (sim.json), not a running OVOS
+  var LIGHT = {the: 1, a: 1, an: 1, is: 1, it: 1, to: 1, of: 1, me: 1, my: 1, please: 1, "for": 1, "in": 1, on: 1,
+               "do": 1, you: 1, i: 1, can: 1, could: 1, would: 1, will: 1, hey: 1, mycroft: 1, tell: 1, now: 1};
+  function words(s) { return String(s).toLowerCase().replace(/[^\p{L}\p{N}{}' ]+/gu, " ").split(/\s+/).filter(Boolean); }
+  function weight(t) { return LIGHT[t] ? 0.15 : 1; }
+  function likeness(u, sample) {
+    var set = {}, said = {}, slots = 0, common = 0, onlyS = 0, onlyU = 0;
+    words(sample).forEach(function (t) { if (t.charAt(0) === "{") slots++; else set[t] = 1; });
+    u.forEach(function (t) { said[t] = 1; });
+    Object.keys(set).forEach(function (t) { if (said[t]) common += weight(t); else onlyS += weight(t); });
+    Object.keys(said).forEach(function (t) { if (!set[t]) onlyU += weight(t); });
+    onlyU = Math.max(0, onlyU - slots * 1.5);       // a {slot} takes the words it is filled with
+    return common ? common / (common + onlyS + onlyU) : 0;
+  }
+  function guesses(text) {
+    var u = words(text), all = [];
+    simData.skills.forEach(function (s) {
+      Object.keys(s[2]).forEach(function (intent) {
+        var best = 0, like = "";
+        s[2][intent].forEach(function (x) { var v = likeness(u, x); if (v > best) { best = v; like = x; } });
+        if (best > 0) all.push({i: s[0], id: s[1], intent: intent, score: best, like: like});
+      });
+    });
+    all.sort(function (a, b) { return b.score - a.score; });
+    return all.slice(0, 5);
+  }
+  function short(s) { return String(s).replace(/^ovos-/, "").replace(/-pipeline(-plugin)?/, ""); }
+  function plan(text, ch) {
+    var d = simData, M = d.msgs, out = [], best = guesses(text), top = best[0];
+    var pipe = d.pipelines[ch] || d.pipelines[""] || [];
+    function step(o) {
+      o.nodes = (o.nodes || []).filter(function (x) { return x !== null && x !== undefined; });
+      o.hops = (o.hops || []).filter(function (h) { return h[0] !== null && h[0] !== undefined && h[1] !== null && h[1] !== undefined; });
+      o.msgs = (o.msgs || []).filter(Boolean);
+      out.push(o);
+    }
+    var name = function (i) { return i !== null && i !== undefined && N[i] ? N[i].n : null; };
+    step({title: "You speak", text: "You say “" + text + "”. " + (name(d.listener) || "The listener") + " hears the wake word" +
+      (d.ww[0] ? " (" + d.ww[0].replace(/_/g, " ") + (d.ww[2] ? ", " + d.ww[2] : "") + ")" : "") +
+      " and records" + (d.vad[1] ? " until " + d.vad[1] + " hears you stop" : "") + ".",
+      nodes: [d.listener, d.ww[1], d.vad[0]], hops: [[d.listener, d.ww[1], "in"], [d.listener, d.vad[0], "in"]],
+      msgs: [M.wake, M.record]});
+    step({title: "Speech becomes text", text: (d.stt[1] || "The STT plugin") + ", inside the listener, turns the recording into text.",
+      nodes: [d.listener, d.stt[0]], hops: [[d.listener, d.stt[0], "in"]]});
+    step({title: "Over the bus to ovos-core", text: "The text goes out on the bus – ovos-messagebus carries every message. " +
+      "ovos-bus-client sends it under its old name too, for those that still listen for that.",
+      nodes: [d.listener, d.bus, d.core], hops: [[d.listener, d.bus, "bus"], [d.bus, d.core, "bus"]], msgs: [M.utterance, M.legacy_utt]});
+    if (d.utt.length) step({title: "Tidied up", text: "Utterance transformers in ovos-core: " + d.utt.map(function (x) { return x[0]; }).join(", ") + ".",
+      nodes: [d.core].concat(d.utt.map(function (x) { return x[1]; })), hops: d.utt.map(function (x) { return [d.core, x[1], "in"]; })});
+    // each pipeline plugin in turn, with its own bar – this simulation's word match, not padatious' own
+    // confidence (0.95 / 0.8 / 0.5): padatious-high takes a sentence that is very like one of a skill's, -medium
+    // a fairly like one, -low a bit like one; common query takes questions; fallback-low takes the rest
+    var bar = {high: 0.85, medium: 0.55, low: 0.4};   // lower than padatious: a skill's adapt keywords aren't compared here
+    var question = /^(who|what|when|where|why|how|which|is|are|does|do|did|can)\b/i.test(text.trim());
+    var tried = [], hit = null, kind = null;
+    for (var k = 0; k < pipe.length; k++) {
+      var s = pipe[k], lv = /-(high|medium|low)$/.exec(s);
+      if (/stop-pipeline-plugin-high$/.test(s) && /^(stop|cancel|never ?mind|be quiet|quiet|shut up)\b/i.test(text.trim())) { hit = s; kind = "stop"; break; }
+      if (/ocp-pipeline-plugin-high$/.test(s) && /^(play|put on|listen to)\b/i.test(text.trim())) { hit = s; kind = "ocp"; break; }
+      if (top && /padatious/.test(s) && lv && top.score >= bar[lv[1]]) { hit = s; kind = "intent"; break; }
+      if (question && /common-query/.test(s)) { hit = s; kind = "query"; break; }
+      if (/fallback-pipeline-plugin-low$/.test(s)) { hit = s; kind = "fallback"; break; }
+      tried.push(s);
+    }
+    step({title: "The pipeline, in order", text: "ovos-core asks its pipeline plugins one by one" + (ch ? " (as OVOS " + ch + " sets them up)" : "") +
+      ": " + tried.map(short).join(" → ") + (hit ? " → " + short(hit) + " ✓" : " – none takes it") + ".",
+      nodes: [d.core].concat(tried.map(function (s) { return d.stages[s]; }), [d.stages[hit]]),
+      hops: tried.concat(hit ? [hit] : []).map(function (s) { return [d.core, d.stages[s], "in"]; }), seq: true});
+    var speaker = d.core, speaks = true;
+    if (kind === "stop") {
+      speaks = false;
+      step({title: "Stop", text: short(hit) + " takes it: ovos-core tells everything to stop – the skill that is talking, the music, a timer's sound.",
+        nodes: [d.core, d.stages[hit], d.bus, d.audio], hops: [[d.core, d.bus, "bus"], [d.bus, d.audio, "bus"]], msgs: [M.stop, M.legacy_stop]});
+    } else if (kind === "ocp") {
+      speaks = false;
+      step({title: "Something to play", text: short(hit) + " (OCP, the OVOS Common Play) takes play requests: it asks the media skills over the bus what they have for it and picks the best.",
+        nodes: [d.core, d.stages[hit], d.bus], hops: [[d.core, d.bus, "bus"]], msgs: [M.ocp_query]});
+      step({title: "It plays", text: "The chosen stream goes to the player in ovos-audio, and you hear the music – no speech needed.",
+        nodes: [d.core, d.bus, d.audio], hops: [[d.core, d.bus, "bus"], [d.bus, d.audio, "bus"]], msgs: [M.ocp_play]});
+    } else if (kind === "intent") {
+      step({title: "A match", text: short(hit) + " matches " + top.id + " – its intent " + top.intent + " (most like “" + top.like +
+        "”, " + Math.round(top.score * 100) + "%). ovos-core tells everyone.",
+        nodes: [d.core, d.stages[hit], d.bus], hops: [[d.core, d.bus, "bus"]], msgs: [M.matched]});
+      step({title: "To the skill", text: "ovos-core sends the intent to " + N[top.i].n + " over the bus, by its own name.",
+        nodes: [d.core, d.bus, top.i], hops: [[d.core, d.bus, "bus"], [d.bus, top.i, "bus"]],
+        msgs: [[top.id + ":" + top.intent, null], M.start]});
+      speaker = top.i;
+      step({title: "The skill answers", text: N[top.i].n + " does what was asked and speaks its answer.",
+        nodes: [top.i, d.bus, d.audio], hops: [[top.i, d.bus, "bus"], [d.bus, d.audio, "bus"]], msgs: [M.speak, M.legacy_speak, M.complete]});
+    } else if (kind === "query") {
+      step({title: "A question for everyone", text: "No skill's sentences fit well enough, so " + short(hit) +
+        " asks the question-answering skills over the bus and picks the best answer.",
+        nodes: [d.core, d.stages[hit], d.bus], hops: [[d.core, d.bus, "bus"]], msgs: [M.query]});
+      step({title: "The answer is spoken", text: "The best answer goes to ovos-audio.",
+        nodes: [d.core, d.bus, d.audio], hops: [[d.core, d.bus, "bus"], [d.bus, d.audio, "bus"]], msgs: [M.speak]});
+    } else {
+      step({title: "Nothing fits", text: "No pipeline plugin takes it. The fallback skills are asked last" +
+        (hit ? " (" + short(hit) + ")" : "") + "; when none answers, ovos-core says it didn't understand.",
+        nodes: [d.core, d.stages[hit], d.bus], hops: [[d.core, d.bus, "bus"]], msgs: [M.unmatched, M.failure]});
+      step({title: "The reply is spoken", text: "The “I don't understand” goes to ovos-audio.",
+        nodes: [d.core, d.bus, d.audio], hops: [[d.core, d.bus, "bus"], [d.bus, d.audio, "bus"]], msgs: [M.speak]});
+    }
+    if (speaks) step({title: "Text becomes speech", text: "ovos-audio " + (d.dialog.length ? "runs the dialog transformers (" +
+      d.dialog.map(function (x) { return x[0]; }).join(", ") + ") and " : "") + "gives the text to " + (d.tts[1] || "the TTS plugin") + ".",
+      nodes: [d.audio, d.tts[0]].concat(d.dialog.map(function (x) { return x[1]; })),
+      hops: [[d.audio, d.tts[0], "in"]].concat(d.dialog.map(function (x) { return [d.audio, x[1], "in"]; }))});
+    if (speaks) step({title: "You hear it", text: "ovos-audio plays it and says on the bus when it starts and stops – the listener hears that and doesn't take its own voice for yours.",
+      nodes: [d.audio, d.bus, d.listener], hops: [[d.audio, d.bus, "bus"], [d.bus, d.listener, "bus"]], msgs: [M.out_start, M.out_end]});
+    step({title: "Handled", text: "ovos-core ends the sentence with the one end-marker every sentence gets.",
+      nodes: [d.core, d.bus], hops: [[d.core, d.bus, "bus"]], msgs: [M.handled]});
+    return {steps: out, best: best, speaker: speaker};
+  }
+  function simShow() {
+    var box = stage.querySelector(".u-sim"), h = [];
+    h.push('<button class="u-close" aria-label="Stop following">×</button><h3>Following “' + esc(S.text) + '”</h3>');
+    h.push('<div class="meta">A simulation from the atlas’ data, ' + (S.ch ? "OVOS " + esc(S.ch) : "ovos-config’s defaults") + "</div>");
+    h.push('<div class="ctl"><button data-s="prev" aria-label="Back">◀</button><button data-s="play">' + (S.playing ? "❚❚ Pause" : "▶ Play") +
+           '</button><button data-s="next" aria-label="Next">▶|</button></div><ol>');
+    S.plan.steps.forEach(function (st, k) {
+      h.push('<li data-k="' + k + '"' + (k === S.k ? ' class="on"' : "") + "><b>" + esc(st.title) + "</b><br>" + esc(st.text) +
+        (st.msgs.length ? "<br>" + st.msgs.map(function (m) {
+          return m[1] ? '<a data-h="' + esc(m[1]) + '"><code>' + esc(m[0]) + "</code></a>" : "<code>" + esc(m[0]) + "</code>"; }).join(" ") : "") + "</li>");
+    });
+    h.push("</ol>");
+    if (S.plan.best.length) h.push('<div class="guess"><b>Which skill?</b> Its sentences most like yours: ' + S.plan.best.slice(0, 3).map(function (g) {
+      return esc(N[g.i].n) + " · " + esc(g.intent) + " " + Math.round(g.score * 100) + "%"; }).join(", ") +
+      ". OVOS' own matchers (padatious, adapt) decide differently in the details.</div>");
+    box.innerHTML = h.join("");
+    box.querySelectorAll("a[data-h]").forEach(function (a) { a.href = a.dataset.h; });
+    box.hidden = false;
+    var on = box.querySelector("li.on");
+    if (on) on.scrollIntoView({block: "nearest"});
+  }
+  function simGo(k) {
+    S.k = Math.max(0, Math.min(S.plan.steps.length - 1, k)); S.t = 0;
+    S.seen = {};
+    for (var j = 0; j <= S.k; j++) S.plan.steps[j].nodes.forEach(function (i) { S.seen[i] = 1; });
+    simShow(); redraw();
+  }
+  function hopXY(h) { return [sx(N[h[0]]), sy(N[h[0]]), sx(N[h[1]]), sy(N[h[1]])]; }
+  function drawSim() {
+    // the way so far, faint; this step's hops bright, a dot travelling along them
+    for (var j = 0; j < S.k; j++) S.plan.steps[j].hops.forEach(function (h) {
+      var c = hopXY(h);
+      ctx.globalAlpha = 0.45; ctx.lineWidth = 1.6; ctx.setLineDash(h[2] === "in" ? [4, 4] : []);
+      ctx.strokeStyle = h[2] === "in" ? "#ffb347" : "#22a7f0";
+      ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(c[2], c[3]); ctx.stroke();
+    });
+    var st = S.plan.steps[S.k], hops = st.hops;
+    hops.forEach(function (h) {
+      var c = hopXY(h);
+      ctx.globalAlpha = 1; ctx.lineWidth = 3; ctx.setLineDash(h[2] === "in" ? [6, 5] : []);
+      ctx.strokeStyle = h[2] === "in" ? "#ffb347" : "#22a7f0";
+      ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(c[2], c[3]); ctx.stroke();
+    });
+    ctx.setLineDash([]);
+    st.nodes.forEach(function (i) {
+      var n = N[i], x = sx(n), y = sy(n), rr = r(n) + 6;
+      ctx.globalAlpha = 0.9; ctx.lineWidth = 2.5; ctx.strokeStyle = "#ffb347";
+      ctx.beginPath(); ctx.arc(x, y, rr, 0, 6.2832); ctx.stroke();
+      ctx.globalAlpha = 1; ctx.font = "600 13px system-ui, sans-serif"; ctx.lineWidth = 3.5; ctx.strokeStyle = "rgba(5,7,10,.9)";
+      ctx.strokeText(n.n.replace(/^ovos-/, ""), x + rr + 4, y); ctx.fillStyle = "#fff"; ctx.fillText(n.n.replace(/^ovos-/, ""), x + rr + 4, y);
+    });
+    if (hops.length) {
+      var t = Math.min(0.999, S.t), along = st.seq ? hops.length * t : t, k = st.seq ? Math.floor(along) : 0, f = st.seq ? along - k : t;
+      (st.seq ? [hops[k]] : hops.filter(function (h, q) { return q === Math.min(hops.length - 1, Math.floor(t * hops.length)); })).forEach(function (h) {
+        var c = hopXY(h), ff = st.seq ? f : (t * hops.length) % 1;
+        var x = c[0] + (c[2] - c[0]) * ff, y = c[1] + (c[3] - c[1]) * ff;
+        ctx.globalAlpha = 1; ctx.fillStyle = h[2] === "in" ? "#ffb347" : "#ffffff";
+        ctx.beginPath(); ctx.arc(x, y, 5.5, 0, 6.2832); ctx.fill();
+      });
+    }
+    ctx.globalAlpha = 1;
+  }
+  var last = 0;
+  function tick(now) {
+    if (!S) return;
+    var dt = last ? now - last : 16; last = now;
+    if (S.playing) {
+      S.t += dt / 1700;
+      if (S.t > 1.35) {
+        if (S.k < S.plan.steps.length - 1) simGo(S.k + 1);
+        else { S.playing = false; S.t = 1; simShow(); }
+      }
+      draw();
+    }
+    requestAnimationFrame(tick);
+  }
+  function fitTo(list) {
+    var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    list.forEach(function (i) { var n = N[i]; x0 = Math.min(x0, X(n)); y0 = Math.min(y0, Y(n)); x1 = Math.max(x1, X(n)); y1 = Math.max(y1, Y(n)); });
+    if (x0 > x1) return fit();
+    var pad = 90, left = Math.min(380, W * 0.45);
+    view.s = Math.min(4, (W - left - 2 * pad) / Math.max(60, x1 - x0), (H - 2 * pad) / Math.max(60, y1 - y0));
+    view.x = left + (W - left - (x1 - x0) * view.s) / 2 - x0 * view.s;
+    view.y = (H - (y1 - y0) * view.s) / 2 - y0 * view.s;
+  }
+  function follow(text) {
+    text = String(text || "").trim();
+    if (!text) return;
+    if (mode !== "bus") sec.querySelector('[data-mode="bus"]').click();
+    show(-1);
+    (simData ? Promise.resolve(simData) : fetch("sim.json").then(function (r) { return r.json(); })).then(function (d) {
+      simData = d;
+      // the channel chosen above the map, or testing: what the installer installs, so what most run
+      var ch = chan && d.pipelines[chan] ? chan : d.pipelines.testing ? "testing" : "";
+      S = {text: text, ch: ch, plan: plan(text, ch), k: 0, t: 0, playing: true, seen: {}};
+      var all = {};
+      S.plan.steps.forEach(function (st) { st.nodes.forEach(function (i) { all[i] = 1; }); });
+      fitTo(Object.keys(all).map(Number));
+      history.replaceState(null, "", "#say=" + encodeURIComponent(text));
+      simGo(0); last = 0; requestAnimationFrame(tick);
+    }).catch(function () { stage.querySelector(".u-sim").hidden = false; stage.querySelector(".u-sim").textContent = "The simulation can't be loaded."; });
+  }
+  function stopSim() { S = null; stage.querySelector(".u-sim").hidden = true; history.replaceState(null, "", location.pathname + location.search); fit(); redraw(); }
+  stage.querySelector(".u-sim").addEventListener("click", function (ev) {
+    var b = ev.target.closest("button"), li = ev.target.closest("li");
+    if (ev.target.closest("a")) return;
+    if (b && b.classList.contains("u-close")) return stopSim();
+    if (b && b.dataset.s === "play") { S.playing = !S.playing; if (S.playing && S.k === S.plan.steps.length - 1 && S.t >= 1) simGo(0); simShow(); last = 0; requestAnimationFrame(tick); return; }
+    if (b && b.dataset.s === "prev") { S.playing = false; simGo(S.k - 1); return; }
+    if (b && b.dataset.s === "next") { S.playing = false; simGo(S.k + 1); S.t = 1; redraw(); return; }
+    if (li) { S.playing = false; simGo(+li.dataset.k); S.t = 1; redraw(); }
+  });
+  var FILL = {location: "paris", city: "paris", place: "paris", name: "alice", person: "alice", number: "five",
+              duration: "ten minutes", time: "seven", date: "friday", query: "the moon", artist: "miles davis"};
+  function random() {
+    var s = simData.skills[Math.floor(Math.random() * simData.skills.length)], ks = Object.keys(s[2]),
+        list = s[2][ks[Math.floor(Math.random() * ks.length)]], pick = list[Math.floor(Math.random() * list.length)];
+    return pick.replace(/\{([^}:]+)(:[^}]*)?\}/g, function (m, slot) { return FILL[slot] || slot.replace(/_/g, " "); });
+  }
+  sec.querySelectorAll(".u-examples button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var say = sec.querySelector("#u-say");
+      if (b.dataset.say !== "?") { say.value = b.dataset.say; follow(b.dataset.say); return; }
+      (simData ? Promise.resolve(simData) : fetch("sim.json").then(function (r) { return r.json(); })).then(function (d) {
+        simData = d; say.value = random(); follow(say.value); });
+    });
+  });
+  sec.querySelector("#u-go").addEventListener("click", function () { follow(sec.querySelector("#u-say").value || "what time is it"); });
+  sec.querySelector("#u-say").addEventListener("keydown", function (ev) { if (ev.key === "Enter") follow(ev.target.value || "what time is it"); });
+
   fetch("universe.json").then(function (r) { return r.json(); }).then(function (d) {
     D = d; N = d.nodes; E = d.edges; fams = d.families;
     E.forEach(function (e, k) { (adj[e[0]] = adj[e[0]] || []).push(k); (adj[e[1]] = adj[e[1]] || []).push(k); });
@@ -545,6 +897,8 @@ JS = r"""<script>
     size(); fit();
     var m = /map=([^&]+)/.exec(location.hash), want = m ? decodeURIComponent(m[1]) : null;
     if (want) N.forEach(function (n, i) { if (n.n === want) { centre(i); show(i); } });
+    var say = /say=([^&]+)/.exec(location.hash);
+    if (say) { sec.querySelector("#u-say").value = decodeURIComponent(say[1]); follow(decodeURIComponent(say[1])); }
     draw();
     if (window.ResizeObserver) new ResizeObserver(function () { size(); redraw(); }).observe(stage);
   }).catch(function () { stage.innerHTML = '<p style="padding:20px">The map can\'t be loaded – the <a href="components.html">list of components</a> has the same.</p>'; });
@@ -571,9 +925,16 @@ def html(data):
             '<button type="button" id="u-fit">Fit</button>'
             '<button type="button" id="u-full">⛶ Full screen</button></div>'
             f'<div class="u-fams">{chips(data)}<button type="button" class="u-fam" id="u-all">all</button></div>'
+            '<div class="u-simbar"><input type="text" id="u-say" placeholder="Follow a sentence: what time is it" '
+            'aria-label="A sentence to follow through OpenVoiceOS" maxlength="160">'
+            '<button type="button" id="u-go">▶ Follow it</button>'
+            '<span class="meta">A simulation from the atlas&#39; data – how it would roughly go, in English</span></div>'
+            '<div class="u-examples">Try: ' + "".join(f'<button type="button" data-say="{s}">{s}</button>' for s in EXAMPLES)
+            + '<button type="button" data-say="?" title="One of the skills&#39; own sentences, picked at random">'
+            '🎲 a sentence from a skill</button></div>'
             '<div class="u-stage"><canvas role="img" aria-label="Every repo as a point, joined by the messages '
             'between them and the services they run in"></canvas><div class="u-tip" hidden></div>'
-            '<aside class="u-info" hidden></aside>'
+            '<aside class="u-info" hidden></aside><aside class="u-sim" hidden aria-live="polite"></aside>'
             '<div class="u-hint" hidden>Click the map, then scroll to zoom – or use + and −</div></div>'
             '<p class="u-says meta">Who talks to whom over the bus; the ringed points are the services, '
             'each plugin by the one it runs in.</p>'
