@@ -874,18 +874,17 @@ def lang_tag(d):
     return "-".join([parts[0].lower()] + [p.title() if len(p) == 4 else p.upper() for p in parts[1:]])
 
 
-#: how many of an intent's sentences the atlas keeps, for its simulation to compare a sentence with
-KEEP_SENTENCES = 25
+#: how much of each English intent's templates the atlas keeps, for its simulation to compare a sentence with
+TEMPLATE_CHARS = 12000
 
 
 def samples(f):
-    """(how many sentences an .intent file's templates expand to, an even spread of up to KEEP_SENTENCES of
-    them) with ovos-spec-tools' expand; None without it."""
+    """How many sentences an .intent file's templates expand to (ovos-spec-tools' expand); None without it."""
     if ost is None:
         return None
     import logging
     import warnings
-    n, every = 0, []
+    n = 0
     quiet = logging.getLogger("ovos_spec_tools")
     level, quiet.level = quiet.level, logging.ERROR
     try:
@@ -895,27 +894,12 @@ def samples(f):
                 line = line.strip()
                 if line and not line.startswith("#"):
                     try:
-                        got = ost.expand(line)
+                        n += len(ost.expand(line))
                     except Exception:
                         return None
-                    n += len(got)
-                    every += got[:400]
     finally:
         quiet.level = level
-    every = sorted(set(" ".join(s.lower().split()) for s in every if s and s.strip()), key=lambda s: (len(s), s))
-    # the six shortest (what people say), then the sentences that together hold the rest of the intent's
-    # words: each pick is the one that adds the most words not yet kept, for its length
-    keep = every[:6]
-    have = set(" ".join(keep).split())
-    pool = every[6:3000]
-    while pool and len(keep) < KEEP_SENTENCES:
-        best = max(pool, key=lambda s: (len(set(s.split()) - have) / (len(s.split()) + 1), -len(s)))
-        if not set(best.split()) - have and len(keep) >= KEEP_SENTENCES // 2:
-            break
-        keep.append(best)
-        have |= set(best.split())
-        pool.remove(best)
-    return n, keep
+    return n
 
 
 def lint(path, loc):
@@ -937,7 +921,7 @@ def lint(path, loc):
 
 def locale(path):
     langs, intents, vocs, dialogs = set(), {}, set(), set()
-    examples, counts, sentences, findings = [], {}, {}, {"errors": [], "warnings": []}
+    examples, counts, templates, findings = [], {}, {}, {"errors": [], "warnings": []}
     for loc in files_named(path, "locale"):
         if not os.path.isdir(loc):
             continue
@@ -956,10 +940,12 @@ def locale(path):
                 if ext == ".intent":
                     intents.setdefault(base, set()).add(code)
                     if code == "en-US":
-                        got = samples(f)
-                        if got is not None:
-                            counts[base] = counts.get(base, 0) + got[0]
-                            sentences[base] = sentences.get(base, []) + got[1]
+                        n = samples(f)
+                        if n is not None:
+                            counts[base] = counts.get(base, 0) + n
+                        # the templates themselves, for the atlas' simulation to compare a sentence with
+                        lines = [x.strip()[:200] for x in (read(f) or "").splitlines()]
+                        templates[base] = templates.get(base, []) + [x for x in lines if x and not x.startswith("#")]
                 elif ext in (".voc", ".entity"):
                     vocs.add(base)
                 elif ext == ".dialog":
@@ -970,9 +956,14 @@ def locale(path):
                         examples = [str(e) for e in (json.loads(read(f) or "{}").get("examples") or [])][:4]
                     except ValueError:
                         pass
+    # at most TEMPLATE_CHARS of each intent's templates: a file that is longer gives an even spread of its lines
+    for base, lines in templates.items():
+        if sum(len(x) for x in lines) > TEMPLATE_CHARS:
+            keep = max(1, int(len(lines) * TEMPLATE_CHARS / sum(len(x) for x in lines)))
+            templates[base] = [lines[int(i * len(lines) / keep)] for i in range(keep)]
     return {"languages": sorted(langs), "intent_files": {k: sorted(v) for k, v in sorted(intents.items())},
             "vocs": len(vocs), "dialogs": len(dialogs), "examples": examples, "samples": counts,
-            "sentences": sentences,
+            "templates": templates,
             "lint": findings if ost is not None else None}
 
 

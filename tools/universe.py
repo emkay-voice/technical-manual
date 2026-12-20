@@ -292,10 +292,11 @@ def simulation(fam, data, link):
             pipelines[ch] = info["pipeline"]
     skills = []
     for n, r in sorted(fam.repos.items()):
-        sentences = (r.get("locale") or {}).get("sentences") or {}
-        if sentences and (r["pyproject"] or {}).get("kind") == "skill":
+        templates = (r.get("locale") or {}).get("templates") or {}
+        # the *-example skills are templates for newcomers, not something anyone has installed
+        if templates and (r["pyproject"] or {}).get("kind") == "skill" and not n.endswith("-example"):
             owner, repo = r["full"].split("/")
-            skills.append([idx[n], f"{repo.lower()}.{owner.lower()}", sentences])
+            skills.append([idx[n], f"{repo.lower()}.{owner.lower()}", templates])
     return {
         "listener": core("OpenVoiceOS/ovos-dinkum-listener"), "core": core("OpenVoiceOS/ovos-core"),
         "audio": core("OpenVoiceOS/ovos-audio"), "bus": core("OpenVoiceOS/ovos-messagebus"),
@@ -647,20 +648,53 @@ JS = r"""<script>
   function words(s) { return String(s).toLowerCase().replace(/[^\p{L}\p{N}{}' ]+/gu, " ").split(/\s+/).filter(Boolean); }
   function weight(t) { return LIGHT[t] ? 0.15 : 1; }
   function likeness(u, sample) {
-    var set = {}, said = {}, slots = 0, common = 0, onlyS = 0, onlyU = 0;
+    var set = {}, said = {}, slots = 0, common = 0, onlyS = 0, onlyU = 0, heavy = 0;
     words(sample).forEach(function (t) { if (t.charAt(0) === "{") slots++; else set[t] = 1; });
     u.forEach(function (t) { said[t] = 1; });
     Object.keys(set).forEach(function (t) { if (said[t]) common += weight(t); else onlyS += weight(t); });
-    Object.keys(said).forEach(function (t) { if (!set[t]) onlyU += weight(t); });
-    onlyU = Math.max(0, onlyU - slots * 1.5);       // a {slot} takes the words it is filled with
-    return common ? common / (common + onlyS + onlyU) : 0;
+    Object.keys(said).forEach(function (t) { if (!set[t]) { onlyU += weight(t); if (!LIGHT[t]) heavy++; } });
+    // a {slot} takes the real words it is filled with (not "it" or "me"), and a sentence with slots is a little less
+    // sure than one said word for word
+    onlyU = Math.max(0, onlyU - Math.min(heavy, slots));
+    return common ? common / (common + onlyS + onlyU) * Math.pow(0.92, slots) : 0;
+  }
+  // a skill's .intent templates – (a|b), [maybe], {slot} – unfolded into its sentences, as ovos-spec-tools'
+  // expand does (at most 400 a template, 1500 an intent), once for each intent
+  function unfold(tpl) {
+    tpl = tpl.replace(/<[^>]*>/g, "{x}").replace(/\{[^}]*\}/g, "{x}");
+    var i = 0;
+    function seq() {
+      var outs = [""];
+      while (i < tpl.length) {
+        var c = tpl.charAt(i), part;
+        if (c === "|" || c === ")" || c === "]") break;
+        if (c === "(" || c === "[") { i++; part = alts(); i++; if (c === "[") part = part.concat([""]); }
+        else { var j = i; while (j < tpl.length && "()[]|".indexOf(tpl.charAt(j)) < 0) j++; part = [tpl.slice(i, j)]; i = j; }
+        var next = [];
+        outs.forEach(function (o) { part.forEach(function (q) { if (next.length < 400) next.push(o + q); }); });
+        outs = next;
+      }
+      return outs;
+    }
+    function alts() { var all = seq(); while (tpl.charAt(i) === "|") { i++; all = all.concat(seq()); } return all.slice(0, 400); }
+    return alts().map(function (s) { return s.replace(/\s+/g, " ").trim(); }).filter(Boolean);
+  }
+  var UNFOLDED = {};
+  function sentencesOf(s, intent) {
+    var key = s[1] + ":" + intent;
+    if (!UNFOLDED[key]) {
+      var out = [];
+      s[2][intent].forEach(function (tpl) { if (out.length < 1500) out = out.concat(unfold(tpl)); });
+      UNFOLDED[key] = out.slice(0, 1500);
+    }
+    return UNFOLDED[key];
   }
   function guesses(text) {
     var u = words(text), all = [];
     simData.skills.forEach(function (s) {
       Object.keys(s[2]).forEach(function (intent) {
         var best = 0, like = "";
-        s[2][intent].forEach(function (x) { var v = likeness(u, x); if (v > best) { best = v; like = x; } });
+        sentencesOf(s, intent).forEach(function (x) { var v = likeness(u, x); if (v > best) { best = v; like = x; } });
         if (best > 0) all.push({i: s[0], id: s[1], intent: intent, score: best, like: like});
       });
     });
@@ -700,13 +734,13 @@ JS = r"""<script>
       var s = pipe[k], lv = /-(high|medium|low)$/.exec(s);
       if (/stop-pipeline-plugin-high$/.test(s) && /^(stop|cancel|never ?mind|be quiet|quiet|shut up)\b/i.test(text.trim())) { hit = s; kind = "stop"; break; }
       if (/ocp-pipeline-plugin-high$/.test(s) && /^(play|put on|listen to)\b/i.test(text.trim())) { hit = s; kind = "ocp"; break; }
-      if (top && /padatious/.test(s) && lv && top.score >= bar[lv[1]]) { hit = s; kind = "intent"; break; }
+      if (top && /padatious|adapt/.test(s) && lv && top.score >= bar[lv[1]]) { hit = s; kind = "intent"; break; }
       if (question && /common-query/.test(s)) { hit = s; kind = "query"; break; }
       if (/fallback-pipeline-plugin-low$/.test(s)) { hit = s; kind = "fallback"; break; }
       tried.push(s);
     }
     step({title: "The pipeline, in order", text: "ovos-core asks its pipeline plugins one by one" + (ch ? " (as OVOS " + ch + " sets them up)" : "") +
-      ": " + tried.map(short).join(" → ") + (hit ? " → " + short(hit) + " ✓" : " – none takes it") + ".",
+      ": " + tried.concat(hit ? [hit] : []).map(short).join(" → ") + (hit ? " ✓" : " – none takes it") + ".",
       nodes: [d.core].concat(tried.map(function (s) { return d.stages[s]; }), [d.stages[hit]]),
       hops: tried.concat(hit ? [hit] : []).map(function (s) { return [d.core, d.stages[s], "in"]; }), seq: true});
     var speaker = d.core, speaks = true;
@@ -722,7 +756,8 @@ JS = r"""<script>
         nodes: [d.core, d.bus, d.audio], hops: [[d.core, d.bus, "bus"], [d.bus, d.audio, "bus"]], msgs: [M.ocp_play]});
     } else if (kind === "intent") {
       step({title: "A match", text: short(hit) + " matches " + top.id + " – its intent " + top.intent + " (most like “" + top.like +
-        "”, " + Math.round(top.score * 100) + "%). ovos-core tells everyone.",
+        "”, " + Math.round(top.score * 100) + "%)" + (/adapt/.test(hit) ? " – adapt goes by a skill's keywords, padatious by its sentences" : "") +
+        ". ovos-core tells everyone.",
         nodes: [d.core, d.stages[hit], d.bus], hops: [[d.core, d.bus, "bus"]], msgs: [M.matched]});
       step({title: "To the skill", text: "ovos-core sends the intent to " + N[top.i].n + " over the bus, by its own name.",
         nodes: [d.core, d.bus, top.i], hops: [[d.core, d.bus, "bus"], [d.bus, top.i, "bus"]],
@@ -866,11 +901,16 @@ JS = r"""<script>
     if (li) { S.playing = false; simGo(+li.dataset.k); S.t = 1; redraw(); }
   });
   var FILL = {location: "paris", city: "paris", place: "paris", name: "alice", person: "alice", number: "five",
-              duration: "ten minutes", time: "seven", date: "friday", query: "the moon", artist: "miles davis"};
+              duration: "ten minutes", time: "seven", date: "friday", query: "the moon", artist: "miles davis",
+              word: "hello", language: "danish", what: "the dentist", item: "milk", plan: "today", day: "friday",
+              song: "yesterday", genre: "jazz", room: "the kitchen", device: "the lamp", color: "blue", colour: "blue"};
   function random() {
     var s = simData.skills[Math.floor(Math.random() * simData.skills.length)], ks = Object.keys(s[2]),
-        list = s[2][ks[Math.floor(Math.random() * ks.length)]], pick = list[Math.floor(Math.random() * list.length)];
-    return pick.replace(/\{([^}:]+)(:[^}]*)?\}/g, function (m, slot) { return FILL[slot] || slot.replace(/_/g, " "); });
+        tpl = s[2][ks[Math.floor(Math.random() * ks.length)]], line = tpl[Math.floor(Math.random() * tpl.length)];
+    // the slots' names kept, so the sentence can be filled before it is unfolded
+    var named = line.replace(/\{([^}:]+)(:[^}]*)?\}/g, function (m, slot) { return FILL[slot] || slot.replace(/_/g, " "); });
+    var list = unfold(named.replace(/<[^>]*>/g, "it"));
+    return list[Math.floor(Math.random() * list.length)] || named;
   }
   sec.querySelectorAll(".u-examples button").forEach(function (b) {
     b.addEventListener("click", function () {
