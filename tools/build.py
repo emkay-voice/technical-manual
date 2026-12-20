@@ -69,6 +69,7 @@ S = {
     "bus_from": "each repo's <code>docs/bus.yaml</code>",
     "config_from": "Emkay and Emkay Home ship",
     "storage": "tm-wide",
+    "universe": False,                   # the map of every repo on the front page (tools/universe.py)
 }
 _conf = ROOT / "site.yaml"
 if _conf.exists():
@@ -1527,7 +1528,15 @@ def main():
     nav = [(None, "index.html", "Contents")] + pages
     n = numbers(fam)
     readme = fill((ROOT / "README.md").read_text(encoding="utf-8"), n)
-    write("index.html", page(S["index"], render(readme), "index.html", nav,
+    front = render(readme)
+    if S["universe"]:
+        import universe
+        data = universe.make(fam, lambda r: (r["pyproject"] or {}).get("kind") or "app / tool", PANEL)
+        (SITE / "universe.json").write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        at = front.find("</p>", front.find("</h1>"))
+        at = at + 4 if at >= 0 else 0
+        front = front[:at] + universe.html(data) + front[at:]
+    write("index.html", page(S["index"], front, "index.html", nav,
                              fam.made, None, pages[0] if pages else None))
     for i, (path, name, title) in enumerate(pages):
         nxt = pages[i + 1] if i + 1 < len(pages) else (None, MADE[0][0], MADE[0][1])

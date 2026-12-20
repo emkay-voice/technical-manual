@@ -58,6 +58,11 @@ python tools/scan.py      # clones the repos (gh) and reads them -> data/catalog
 python tools/build.py     # -> site/, open site/index.html
 ```
 
+With `pip install --pre ovos-spec-tools` the scanner also gives each English intent's number of
+sentences and runs `ovos-spec-lint` on every `locale/`. `universe: true` in `site.yaml` puts a
+map of every repo on the front page ([`tools/universe.py`](https://github.com/emkay-voice/technical-manual/blob/main/tools/universe.py), needs numpy) –
+OVOS Atlas has it.
+
 `python tools/scan.py --only ovos-PHAL-plugin-home` reads one repo;
 `--local ~/path/to/checkout` reads a checkout as it is. Which repos are read
 is in [`sources.yaml`](https://github.com/emkay-voice/technical-manual/blob/main/sources.yaml).
