@@ -33,6 +33,11 @@ import time
 import yaml
 
 try:
+    import ovos_spec_tools as ost   # optional: language tags, ovos-spec-lint and expand() for locale/
+except ImportError:
+    ost = None
+
+try:
     import tomllib
 except ModuleNotFoundError:  # Python < 3.11
     import tomli as tomllib
@@ -43,6 +48,7 @@ ROOT = os.environ.get("MANUAL_ROOT") or os.path.dirname(os.path.dirname(os.path.
 SOURCES = yaml.safe_load(open(os.path.join(ROOT, "sources.yaml"), encoding="utf-8"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import spec  # noqa: E402  (tools/spec.py: OpenVoiceOS' message spec, read as bus.yaml)
+import spectools  # noqa: E402  (tools/spectools.py: ovos-spec-tools' topics and their legacy names)
 
 #: folders never read: tests, built and vendored code
 SKIP_DIRS = {"test", "tests", "node_modules", "build", "dist", "site", ".git", "__pycache__",
@@ -197,6 +203,20 @@ def version_py(path):
 
 # ----------------------------------------------------------------------------- Python
 
+#: SpecMessage member name -> its topic (ovos-spec-tools' SpecMessage), filled before the repos are read
+SPEC_NAMES = {}
+
+
+def spec_member(node):
+    """["ovos.utterance.speak"] for SpecMessage.SPEAK (also …SpecMessage.SPEAK and SpecMessage.SPEAK.value)."""
+    if isinstance(node, ast.Attribute) and node.attr == "value" and isinstance(node.value, ast.Attribute):
+        node = node.value
+    if (isinstance(node, ast.Attribute) and node.attr in SPEC_NAMES
+            and ast.unparse(node.value).split(".")[-1] == "SpecMessage"):
+        return [SPEC_NAMES[node.attr]]
+    return None
+
+
 #: a call whose name has one of these sends the Message it is given (emit, wait_for_response, ask …)
 SENDERS = ("emit", "send", "ask", "wait", "forward", "publish", "request", "query", "post", "reply", "response", "put")
 
@@ -323,7 +343,7 @@ class PyScan(ast.NodeVisitor):
         if isinstance(node, ast.Name):
             return self.lookup(node.id)
         if isinstance(node, ast.Attribute):
-            return self.attrs.get(node.attr)
+            return spec_member(node) or self.attrs.get(node.attr)
         if isinstance(node, ast.IfExp):
             a, b = self.resolve(node.body), self.resolve(node.orelse)
             return (a or []) + (b or []) or None
@@ -368,7 +388,7 @@ class PyScan(ast.NodeVisitor):
                 and node.func.attr in self.returns:
             # self._handlers(): what that method returns (a mixin's {topic: handler} in another file)
             return self.returns[node.func.attr]
-        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("tuple", "list", "set", "sorted", "frozenset") \
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("tuple", "list", "set", "sorted", "frozenset", "str") \
                 and len(node.args) == 1:
             return self.resolve(node.args[0])
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Call) \
@@ -840,34 +860,96 @@ def settingsmeta(path):
 
 # ----------------------------------------------------------------------------- locale, docs, icon
 
+def lang_tag(d):
+    """en-us, en_US, EN-us -> en-US (BCP-47 as OVOS writes it): ovos-spec-tools' standardize_lang when it is
+    installed, otherwise the same casing by hand."""
+    if ost is not None:
+        try:
+            return ost.standardize_lang(d)
+        except Exception:
+            pass
+    parts = re.split(r"[-_]", d)
+    return "-".join([parts[0].lower()] + [p.title() if len(p) == 4 else p.upper() for p in parts[1:]])
+
+
+def samples(f):
+    """How many sentences an .intent file's templates expand to (ovos-spec-tools' expand); None without it."""
+    if ost is None:
+        return None
+    import logging
+    import warnings
+    n = 0
+    quiet = logging.getLogger("ovos_spec_tools")
+    level, quiet.level = quiet.level, logging.ERROR
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            for line in (read(f) or "").splitlines():
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    try:
+                        n += len(ost.expand(line))
+                    except Exception:
+                        return None
+    finally:
+        quiet.level = level
+    return n
+
+
+def lint(path, loc):
+    """ovos-spec-lint's findings for a locale/ folder: {"errors": [...], "warnings": [...]} (paths from the repo)."""
+    if ost is None:
+        return None
+    try:
+        from ovos_spec_tools.lint import lint_locale
+        found = lint_locale(loc)
+    except Exception as e:
+        return {"errors": [f"{os.path.relpath(loc, path)}: ovos-spec-lint stopped: {e!r}"], "warnings": []}
+    out = {"errors": [], "warnings": []}
+    for x in found:
+        where = os.path.relpath(x.path, path) if os.path.isabs(str(x.path)) else str(x.path)
+        where += f":{x.line}" if x.line else ""
+        out["errors" if x.severity == "error" else "warnings"].append(f"{where}: {x.message}")
+    return out
+
+
 def locale(path):
     langs, intents, vocs, dialogs = set(), {}, set(), set()
-    examples = []
+    examples, counts, findings = [], {}, {"errors": [], "warnings": []}
     for loc in files_named(path, "locale"):
         if not os.path.isdir(loc):
             continue
+        found = lint(path, loc)
+        if found:
+            for k in findings:
+                findings[k] += found[k]
         for d in sorted(os.listdir(loc)):
             full = os.path.join(loc, d)
             if not os.path.isdir(full) or not re.fullmatch(r"[a-z]{2,3}(-[a-zA-Z]{2,4})?", d):
                 continue
-            code = d.lower()          # en-us and en-US are one language
+            code = lang_tag(d)        # en-us and en-US are one language
             langs.add(code)
             for f in glob.glob(os.path.join(full, "**", "*"), recursive=True):
                 base, ext = os.path.splitext(os.path.basename(f))
                 if ext == ".intent":
                     intents.setdefault(base, set()).add(code)
+                    if code == "en-US":
+                        n = samples(f)
+                        if n is not None:
+                            counts[base] = counts.get(base, 0) + n
                 elif ext in (".voc", ".entity"):
                     vocs.add(base)
                 elif ext == ".dialog":
                     dialogs.add(base)
-                elif base + ext == "skill.json" and code == "en-us" and not examples:
+                elif base + ext == "skill.json" and code == "en-US" and not examples:
                     # what you can say to it, in English: the store's and the manual's examples
                     try:
                         examples = [str(e) for e in (json.loads(read(f) or "{}").get("examples") or [])][:4]
                     except ValueError:
                         pass
     return {"languages": sorted(langs), "intent_files": {k: sorted(v) for k, v in sorted(intents.items())},
-            "vocs": len(vocs), "dialogs": len(dialogs), "examples": examples}
+            "vocs": len(vocs), "dialogs": len(dialogs), "examples": examples, "samples": counts,
+            "lint": findings if ost is not None else None}
 
 
 def busdoc(path):
@@ -1051,6 +1133,24 @@ def localize_repos():
             for x in data if isinstance(x, dict) and x.get("repo") and x.get("id")}
 
 
+def spec_topics(base):
+    """ovos-spec-tools' topics and legacy names (tools/spectools.py), from the installed package when there is
+    one, otherwise from a clone of OpenVoiceOS/ovos-spec-tools. Sets SPEC_NAMES."""
+    import importlib.util
+    found = importlib.util.find_spec("ovos_spec_tools")
+    path = os.path.join(os.path.dirname(found.origin), "messages.py") if found and found.origin else None
+    if not path or not os.path.isfile(path):
+        path = os.path.join(fetch(SOURCES.get("spectools", "OpenVoiceOS/ovos-spec-tools"), base),
+                            "ovos_spec_tools", "messages.py")
+    try:
+        data = spectools.read(path)
+    except (OSError, SyntaxError) as e:
+        print(f"ovos-spec-tools' topics can't be read: {e!r}", file=sys.stderr)
+        return {}
+    SPEC_NAMES.update({v["name"]: k for k, v in data["topics"].items()})
+    return data
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default="/tmp/technical-manual-repos")
@@ -1062,6 +1162,7 @@ def main():
     os.makedirs(args.dir, exist_ok=True)
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
 
+    st = spec_topics(args.dir)
     repos = []
     if args.local:
         for p in args.local:
@@ -1097,6 +1198,8 @@ def main():
                "repos": sorted(repos, key=lambda r: r["name"].lower())}
     if pages:
         catalog["spec"] = pages
+    if st:
+        catalog["spectools"] = st
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(catalog, f, ensure_ascii=False, indent=1, default=list)
     n_msgs = len({m for r in repos for m in list(r["emits"]) + list(r["listens"])})

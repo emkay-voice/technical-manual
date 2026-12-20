@@ -75,6 +75,10 @@ if _conf.exists():
     import yaml
     S.update(yaml.safe_load(_conf.read_text(encoding="utf-8")) or {})
 
+#: OpenVoiceOS' specifications (OVOS-PIPELINE-1, OVOS-AUDIO-1 …) and ovos-spec-tools, which names their topics
+SPECS = "https://github.com/OpenVoiceOS/architecture"
+SPEC_TOOLS = "https://github.com/OpenVoiceOS/ovos-spec-tools/blob/dev/docs/bus-namespaces.md"
+
 #: the sender of a control-panel page's messages (ovos-control-panel, drawing the repo's controlpanel.json)
 PANEL = "(control panel)"
 
@@ -629,8 +633,36 @@ class Family:
                 for m, info in (doc.get(side) or {}).items():
                     if m in self.msgs:
                         self.msgs[m]["doc"].setdefault(("message_spec/" + page, side), info)
+        # ovos-spec-tools: the topics OpenVoiceOS' specifications define, and their Mycroft-era names, which
+        # ovos-bus-client bridges while running (sent as "speak", heard as "ovos.utterance.speak" too)
+        st = catalog.get("spectools") or {}
+        self.spec_topics = st.get("topics") or {}
+        self.modern = {k: v["topic"] for k, v in (st.get("migration") or {}).items()}
+        self.legacy = {v: k for k, v in self.modern.items()}
+        for m in list(self.msgs):
+            info = self.spec_of(m)
+            if info and info.get("about"):
+                self.msgs[m]["doc"].setdefault(("ovos-spec-tools", "emits"), {"about": info["about"]})
         # names with {…} in the code: let concrete names count for them, and the other way round
         self.patterns = [(pattern(m), m) for m in list(self.msgs) if pattern(m)]
+
+    def counterpart(self, m):
+        """The other name ovos-bus-client gives a message: "speak" <-> "ovos.utterance.speak",
+        "<skill_id>:stop" -> "<skill_id>.stop" (ovos-spec-tools' migration_counterpart)."""
+        if m in self.modern:
+            return self.modern[m]
+        if m in self.legacy:
+            return self.legacy[m]
+        x = re.fullmatch(r"(.+):stop", m)
+        return x.group(1) + ".stop" if x and self.spec_topics else None
+
+    def spec_of(self, m):
+        """{"name", "spec", "about"} of a topic ovos-spec-tools names (also by its legacy name), or None."""
+        if m in self.spec_topics:
+            return self.spec_topics[m]
+        if m in self.modern and self.modern[m] in self.spec_topics:
+            return self.spec_topics[self.modern[m]]
+        return None
 
     def is_ovos(self, m):
         """OpenVoiceOS' own message (described in its message spec): by its prefix, unless a
@@ -638,22 +670,30 @@ class Family:
         Never, where the whole of OpenVoiceOS is read (site.yaml: outside: false)."""
         if not S["outside"]:
             return False
+        if self.spec_of(m):
+            return True
         if any(info.get("owner") == "emkay" for info in self.msgs[m]["doc"].values()):
             return False
         return m.startswith(OVOS_PREFIXES) or m in ("speak", "stop")
 
-    def senders(self, m):
+    def senders(self, m, bridged=True):
         out = set(self.msgs[m]["emits"])
+        c = self.counterpart(m) if bridged else None
+        if c in self.msgs:
+            out |= set(self.senders(c, False))
         # <message>.response comes from whoever hears <message>, also when a wrapper answers
         if m.endswith(".response") and not out:
-            out = {x for x in self.listeners(m[:-len(".response")]) if x != PANEL}
+            out = {x for x in self.listeners(m[:-len(".response")], bridged) if x != PANEL}
         for rx, p in self.patterns:
             if rx.match(m):
                 out |= set(self.msgs[p]["emits"])
         return sorted(out)
 
-    def listeners(self, m):
+    def listeners(self, m, bridged=True):
         out = set(self.msgs[m]["listens"])
+        c = self.counterpart(m) if bridged else None
+        if c in self.msgs:
+            out |= set(self.listeners(c, False))
         for rx, p in self.patterns:
             if rx.match(m):
                 out |= set(self.msgs[p]["listens"])
@@ -978,9 +1018,14 @@ def intents_table(r):
     if not files and not named:
         return []
     names = sorted(set(files) | {n.rsplit(".intent", 1)[0] for n in named})
-    rows = "".join(f'<tr><td><code>{esc(n)}</code></td><td>{len(files.get(n, []))}</td></tr>' for n in names)
-    return [f'<h2 id="intents">Intents</h2><p>{r["locale"]["vocs"]} vocabularies, {r["locale"]["dialogs"]} dialogs.</p>'
-            f'<table><tr><th>Intent</th><th>Languages</th></tr>{rows}</table>']
+    counts = r["locale"].get("samples") or {}
+    col = (lambda n: f'<td>{counts[n] if n in counts else ""}</td>') if counts else (lambda n: "")
+    rows = "".join(f'<tr><td><code>{esc(n)}</code></td><td>{len(files.get(n, []))}</td>{col(n)}</tr>' for n in names)
+    head = "<th>Sentences (en-US)</th>" if counts else ""
+    return [f'<h2 id="intents">Intents</h2><p>{r["locale"]["vocs"]} vocabularies, {r["locale"]["dialogs"]} dialogs.'
+            + (" Sentences: how many the English templates expand to (ovos-spec-tools' <code>expand</code>)."
+               if counts else "") + "</p>"
+            f'<table><tr><th>Intent</th><th>Languages</th>{head}</tr>{rows}</table>']
 
 
 def contracts(r):
@@ -1163,6 +1208,16 @@ def namespace_page(fam, space, msgs):
         desc = fam.description(m)
         keys, documented = fam.data(m)
         rows = [("Sent by", links(fam.senders(m))), ("Heard by", links(fam.listeners(m)))]
+        other = fam.counterpart(m)
+        if other:
+            name = (f'<a href="bus-{slug(namespace(other))}.html#{slug(other)}"><code>{esc(other)}</code></a>'
+                    if other in fam.msgs else f"<code>{esc(other)}</code>")
+            rows.append(("Also on the bus as", f'{name} – <a href="{SPEC_TOOLS}">ovos-bus-client bridges the two names</a>, '
+                                               "so the senders and listeners above count both"))
+        sp = fam.spec_of(m)
+        if sp and sp.get("spec"):
+            rows.append(("Defined in", f'<a href="{SPECS}">{esc(sp["spec"])}</a> · '
+                                       f'<code>SpecMessage.{esc(sp["name"])}</code> in ovos-spec-tools'))
         if documented:
             rows.append(("Data", "<br>".join(f"<code>{esc(k)}</code> {esc(v)}" for k, v in documented.items())))
         elif keys:
@@ -1240,6 +1295,11 @@ def health(fam):
             more = f' <span class="meta">+{len(items) - 12}</span>' if len(items) > 12 else ""
             out.append({"repo": repo, "what": what, "level": level, "count": len(items), "html": shown + more,
                         "items": list(items)})
+
+    for name, r in sorted(fam.repos.items()):
+        found = (r.get("locale") or {}).get("lint") or {}
+        add(name, "locale/ breaks the spec (ovos-spec-lint, errors)", found.get("errors") or [], "warn")
+        add(name, "locale/ – ovos-spec-lint's warnings", found.get("warnings") or [], "note")
 
     for name, r in sorted(fam.repos.items()):
         uses_bus = r["emits"] or r["listens"] or r["dynamic"]
