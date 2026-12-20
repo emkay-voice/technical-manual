@@ -172,9 +172,27 @@ def pyproject(path, name):
             for g in re.findall(r"['\"]([\w.]+)['\"]\s*:\s*\[", setup):
                 if "." in g or g.startswith("opm"):
                     info["entry_points"].setdefault(g, {})
+    if not info["version"]:
+        info["version"] = version_py(path)
     groups = [g for g in info["entry_points"] if g != "console_scripts"]
     info["kind"] = kind_of(groups if (text or read(os.path.join(path, "setup.py"))) else None, name)
     return info
+
+
+def version_py(path):
+    """The version in the package's version.py (VERSION_MAJOR … or __version__), for the many OVOS packages
+    whose pyproject.toml or setup.py read it from there – None when there is none."""
+    files = [f for f in glob.glob(os.path.join(path, "**", "version.py"), recursive=True)
+             if not any(p in f.split(os.sep) for p in ("test", "tests", "node_modules", ".git"))]
+    for f in sorted(files, key=lambda f: (f.count(os.sep), f)):
+        text = read(f) or ""
+        m = re.search(r"^__version__\s*=\s*['\"]([^'\"]+)", text, re.M)
+        if m:
+            return m.group(1)
+        v = {k: int(n) for k, n in re.findall(r"^VERSION_(MAJOR|MINOR|BUILD|ALPHA)\s*=\s*(\d+)", text, re.M)}
+        if {"MAJOR", "MINOR", "BUILD"} <= v.keys():
+            return f'{v["MAJOR"]}.{v["MINOR"]}.{v["BUILD"]}' + (f'a{v["ALPHA"]}' if v.get("ALPHA") else "")
+    return None
 
 
 # ----------------------------------------------------------------------------- Python
@@ -832,16 +850,17 @@ def locale(path):
             full = os.path.join(loc, d)
             if not os.path.isdir(full) or not re.fullmatch(r"[a-z]{2,3}(-[a-zA-Z]{2,4})?", d):
                 continue
-            langs.add(d)
+            code = d.lower()          # en-us and en-US are one language
+            langs.add(code)
             for f in glob.glob(os.path.join(full, "**", "*"), recursive=True):
                 base, ext = os.path.splitext(os.path.basename(f))
                 if ext == ".intent":
-                    intents.setdefault(base, set()).add(d)
+                    intents.setdefault(base, set()).add(code)
                 elif ext in (".voc", ".entity"):
                     vocs.add(base)
                 elif ext == ".dialog":
                     dialogs.add(base)
-                elif base + ext == "skill.json" and d.lower() == "en-us" and not examples:
+                elif base + ext == "skill.json" and code == "en-us" and not examples:
                     # what you can say to it, in English: the store's and the manual's examples
                     try:
                         examples = [str(e) for e in (json.loads(read(f) or "{}").get("examples") or [])][:4]

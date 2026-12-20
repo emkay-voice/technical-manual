@@ -187,6 +187,9 @@ NOTE_JS = """<script>
 CSS += """
 .kind { display:inline-block; font-size:13px; padding:1px 9px; border-radius:999px; background:var(--card);
         border:1px solid var(--line); color:var(--soft); white-space:nowrap; }
+p.kinds a { display:inline-block; margin:2px 4px 2px 0; font-size:13px; padding:1px 9px; border-radius:999px;
+            background:var(--card); border:1px solid var(--line); color:var(--soft); text-decoration:none; }
+p.kinds a.on { border-color:var(--accent); color:var(--ink); }
 .mono, td code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
 .meta { color:var(--muted); font-size:14px; }
 .warn { color:#f0b429; } .ok { color:#3ecf8e; }
@@ -1009,10 +1012,33 @@ def component_row(r, kind=False):
     summary = p.get("summary") or r.get("about") or ""
     n_msgs = len(set(r["emits"]) | set(r["listens"]))
     k = f'<td><span class="kind">{esc(p.get("kind") or "app / tool")}</span></td>' if kind else ""
-    return (f'<tr><td>{icon}</td><td><a href="c-{esc(r["name"])}.html">{esc(r["name"])}</a>'
+    tr = f'<tr data-k="{slug(p.get("kind") or "app / tool")}">' if kind else "<tr>"
+    return (f'{tr}<td>{icon}</td><td><a href="c-{esc(r["name"])}.html">{esc(r["name"])}</a>'
             f'<br><span class="meta">{esc(summary)}</span></td>{k}<td>{esc(p.get("version") or "")}</td>'
             f'<td>{n_msgs or ""}</td><td>{langs_cell(r)}</td></tr>')
 
+
+#: the components page grouped by owner: the kind chips show one kind at a time (#kind=… in the address)
+KIND_JS = """<script>
+(function () {
+  var k = "";
+  function show() {
+    var h = location.hash;
+    if (h && h.indexOf("#kind=") !== 0) return;          // a jump to an owner keeps the filter
+    k = decodeURIComponent(h.slice(6));
+    document.querySelectorAll("tr[data-k]").forEach(function (tr) { tr.hidden = !!k && tr.dataset.k !== k; });
+    document.querySelectorAll("section.owner").forEach(function (s) {
+      var any = !k || !!s.querySelector('tr[data-k="' + k + '"]');
+      s.hidden = !any;
+      var a = document.querySelector('p.owners a[href="#' + s.id + '"]');
+      if (a) a.hidden = !any;
+    });
+    document.querySelectorAll("p.kinds a").forEach(function (a) { a.classList.toggle("on", a.dataset.k === k); });
+  }
+  window.addEventListener("hashchange", show);
+  show();
+})();
+</script>"""
 
 def owner_of(r):
     return r.get("family") if r.get("family") not in (None, "extra") else r["full"].split("/")[0]
@@ -1029,16 +1055,24 @@ def components_page(fam):
             groups[owner_of(r)].append(r)
         first = list(S["owners"])
         owners = sorted(groups, key=lambda o: (first.index(o) if o in first else len(first), -len(groups[o]), o.lower()))
+        count = defaultdict(int)
+        for r in fam.repos.values():
+            count[kind_of(r)] += 1
+        kinds = sorted(count, key=lambda k: (KIND_ORDER.index(k) if k in KIND_ORDER else 99, k))
         b = ["<h1>Components</h1>", intro,
-             "<p>" + " · ".join(f'<a href="#{slug(o)}">{esc(S["owners"].get(o) or o)} ({len(groups[o])})</a>'
+             '<p class="kinds">Show: <a href="#kind=" data-k="">all</a>'
+             + "".join(f'<a href="#kind={slug(k)}" data-k="{slug(k)}">{esc(k)} ({count[k]})</a>' for k in kinds)
+             + "</p>",
+             '<p class="owners">' + " · ".join(f'<a href="#{slug(o)}">{esc(S["owners"].get(o) or o)} ({len(groups[o])})</a>'
                                 for o in owners) + "</p>"]
         for o in owners:
             rs = sorted(groups[o], key=lambda r: (KIND_ORDER.index(kind_of(r)) if kind_of(r) in KIND_ORDER else 99,
                                                   kind_of(r), r["name"].lower()))
-            b.append(f'<h2 id="{slug(o)}">{esc(S["owners"].get(o) or o)}</h2>'
+            b.append(f'<section class="owner" id="{slug(o)}"><h2>{esc(S["owners"].get(o) or o)}</h2>'
                      f'<p class="meta"><a href="{GH}{esc(o)}">github.com/{esc(o)}</a></p>'
                      '<table><tr><th></th><th>Repo</th><th>Kind</th><th>Version</th><th>Messages</th>'
-                     f'<th>Languages</th></tr>{"".join(component_row(r, True) for r in rs)}</table>')
+                     f'<th>Languages</th></tr>{"".join(component_row(r, True) for r in rs)}</table></section>')
+        b.append(KIND_JS)
         return "\n".join(b)
     groups = defaultdict(list)
     for r in fam.repos.values():
@@ -1451,6 +1485,9 @@ def main():
     write("search.html", page("Search", search_page(), "search.html", nav, fam.made))
     (SITE / "family.json").write_text(json.dumps(peek_data(fam), ensure_ascii=False, separators=(",", ":"), default=str),
                                     encoding="utf-8")
+    # owner/repo (lower case) -> its page: how OVOS Klondike Mercantile links a repo here
+    (SITE / "repos.json").write_text(json.dumps({r["full"].lower(): f"c-{name}.html" for name, r in sorted(fam.repos.items())},
+                                                separators=(",", ":")), encoding="utf-8")
     (SITE / "search.json").write_text(json.dumps(search_index(fam, pages), ensure_ascii=False, separators=(",", ":")),
                                       encoding="utf-8")
 
