@@ -85,7 +85,7 @@ def make(fam, kind_of, panel):
 
     # bus: who sends what who hears, summed per pair of repos
     bus = defaultdict(int)
-    for m in fam.msgs:
+    for m in list(fam.msgs):          # the lookups below may add names (a .response, a bridged name)
         senders = [s for s in fam.senders(m) if s in idx and s != panel]
         listeners = [l for l in fam.listeners(m) if l in idx and l != panel]
         if len(senders) * len(listeners) > 20000:

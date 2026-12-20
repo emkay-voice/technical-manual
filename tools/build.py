@@ -21,6 +21,7 @@ Nothing is loaded from elsewhere; icons are copied from the repos.
 import html
 import json
 import os
+import posixpath
 import re
 import shutil
 import sys
@@ -28,6 +29,11 @@ from collections import defaultdict
 from pathlib import Path
 
 import markdown
+
+try:
+    import nh3   # cleans a repo's own markdown (SPEC.md, docs/…) before it is shown on the site
+except ImportError:
+    nh3 = None
 
 #: the project: this repo (the Emkay technical manual), or another one's folder in MANUAL_ROOT – OVOS Atlas
 #: keeps its README.md, docs/, images/, sources.yaml and site.yaml there and uses these tools
@@ -190,6 +196,19 @@ NOTE_JS = """<script>
 
 # What the technical manual adds to the manual's look.
 CSS += """
+dialog.mddialog { width:min(920px, 94vw); max-height:88vh; padding:0; border:1px solid var(--line); border-radius:14px;
+  background:var(--bg); color:var(--ink); box-shadow:0 24px 70px rgba(0,0,0,.65); overflow:hidden; }
+dialog.mddialog::backdrop { background:rgba(5,7,10,.72); backdrop-filter:blur(2px); }
+dialog.mddialog .bar { display:flex; gap:16px; align-items:center; padding:10px 16px; background:var(--card);
+  border-bottom:1px solid var(--line); font-size:14px; }
+dialog.mddialog .bar code { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+dialog.mddialog .bar a { color:var(--accent); text-decoration:none; white-space:nowrap; }
+dialog.mddialog .bar button { background:none; border:0; color:var(--muted); font-size:24px; line-height:1; cursor:pointer; padding:0 2px; }
+dialog.mddialog .bar button:hover { color:var(--ink); }
+dialog.mddialog .body { padding:4px 30px 30px; overflow:auto; max-height:calc(88vh - 48px); }
+.mddoc h1 { font-size:28px; } .mddoc h2 { font-size:21px; } .mddoc h3 { font-size:17px; }
+.mddoc img { max-width:100%; }
+a.doc { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.92em; }
 .kind { display:inline-block; font-size:13px; padding:1px 9px; border-radius:999px; background:var(--card);
         border:1px solid var(--line); color:var(--soft); white-space:nowrap; }
 p.kinds a { display:inline-block; margin:2px 4px 2px 0; font-size:13px; padding:1px 9px; border-radius:999px;
@@ -1045,11 +1064,122 @@ def intents_table(r):
             f'<table><tr><th>Intent</th><th>Languages</th>{head}</tr>{rows}</table>']
 
 
+#: (repo, file) -> the document's HTML, for the documents shown on the site (filled before the pages are made)
+DOCS = {}
+RAW = "https://raw.githubusercontent.com/"
+
+
+def doc_page(r, f):
+    return f"doc-{r['name']}--{slug(f)}.html"
+
+
+def doc_html(r, f):
+    """A repo's own markdown document (SPEC.md, docs/…) as clean HTML for the site, read from the clone the
+    pages are made from. None when it can't be shown here: not read, or nh3 isn't there to clean it (the
+    atlas shows other people's repos on emkay.ai, so nothing of theirs runs as script on its pages)."""
+    if nh3 is None or not r.get("path"):
+        return None
+    src = Path(r["path"]) / f
+    try:
+        text = src.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    ref = r.get("commit") or r.get("branch") or "main"
+    here = posixpath.dirname(f)
+
+    def target(url, picture=False):
+        """A link or picture in the document, made to work on the site: the repo's other documents are
+        pages here, the rest of its files are on GitHub."""
+        if re.match(r"^([a-z][a-z0-9+.-]*:|#|//)", url, re.I):
+            return url
+        path, _, frag = url.partition("#")
+        path = path.lstrip("/") if path.startswith("/") else posixpath.normpath(posixpath.join(here, path))
+        frag = "#" + frag if frag else ""
+        if not picture and path in r["specs"]:
+            return doc_page(r, path) + frag
+        return (f"{RAW}{r['full']}/{ref}/{path}" if picture else f"{GH}{r['full']}/blob/{ref}/{path}") + frag
+
+    body = markdown.markdown(text, extensions=["tables", "fenced_code", "toc", "sane_lists"])
+    body = re.sub(r'(<img\b[^>]*?\bsrc=")([^"]*)"',
+                  lambda m: m.group(1) + html.escape(target(html.unescape(m.group(2)), True)) + '"', body)
+    body = re.sub(r'(<a\b[^>]*?\bhref=")([^"]*)"',
+                  lambda m: m.group(1) + html.escape(target(html.unescape(m.group(2)))) + '"', body)
+    attrs = {k: set(v) for k, v in nh3.ALLOWED_ATTRIBUTES.items()}
+    for tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+        attrs.setdefault(tag, set()).add("id")
+    attrs.setdefault("img", set()).update({"src", "alt", "title", "width", "height"})
+    attrs.setdefault("a", set()).update({"href", "title"})
+    for tag in ("td", "th"):
+        attrs.setdefault(tag, set()).add("align")
+    body = nh3.clean(body, attributes=attrs, url_schemes={"http", "https", "mailto"})
+    return body.replace("<pre>", '<pre translate="no">').replace("<code>", '<code translate="no">')
+
+
+#: a document opens in a window over the page (ctrl-click, middle click: its own page)
+DOC_JS = r"""<script>
+(function () {
+  if (window.__mddoc) return;
+  window.__mddoc = 1;
+  var dlg;
+  function box() {
+    if (dlg) return dlg;
+    dlg = document.createElement("dialog");
+    dlg.className = "mddialog";
+    dlg.innerHTML = '<div class="bar"><code></code><a class="gh" target="_blank" rel="noopener">Open on GitHub ↗</a>' +
+      '<a class="own">Its own page</a><button type="button" aria-label="Close">×</button></div><div class="body"></div>';
+    dlg.querySelector("button").addEventListener("click", function () { dlg.close(); });
+    dlg.addEventListener("click", function (e) { if (e.target === dlg) dlg.close(); });
+    document.body.appendChild(dlg);
+    return dlg;
+  }
+  function open(href, name) {
+    var d = box(), body = d.querySelector(".body");
+    d.querySelector("code").textContent = name;
+    d.querySelector("a.own").href = href;
+    body.innerHTML = '<p class="meta">Loading …</p>';
+    if (!d.open) d.showModal();
+    fetch(href).then(function (r) { if (!r.ok) throw r; return r.text(); }).then(function (t) {
+      var doc = new DOMParser().parseFromString(t, "text/html"), md = doc.querySelector(".mddoc"),
+          gh = doc.querySelector("a.docgh"), what = doc.querySelector(".docname");
+      body.innerHTML = "";
+      if (md) body.appendChild(document.importNode(md, true));
+      if (gh) d.querySelector("a.gh").href = gh.getAttribute("href");
+      if (what) d.querySelector("code").textContent = what.textContent;
+      body.scrollTop = 0;
+    }).catch(function () { location.href = href; });
+  }
+  document.addEventListener("click", function (e) {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || !window.HTMLDialogElement) return;
+    var a = e.target.closest("a");
+    if (!a) return;
+    var href = a.getAttribute("href") || "", inside = dlg && dlg.contains(a);
+    if (inside && href.charAt(0) === "#") {          // a heading in the same document
+      e.preventDefault();
+      var to = dlg.querySelector('.body [id="' + decodeURIComponent(href.slice(1)).replace(/"/g, "") + '"]');
+      if (to) to.scrollIntoView({block: "start"});
+      return;
+    }
+    if (a.classList.contains("doc") || (inside && /^doc-[^/]+\.html(#.*)?$/.test(href))) {
+      e.preventDefault();
+      open(href.split("#")[0], a.textContent);
+    }
+  });
+})();
+</script>"""
+
+
 def contracts(r):
     if not r["specs"]:
         return []
-    return ['<h2 id="contracts">Contracts and documents</h2><ul>' + "".join(
-        f'<li><a href="{esc(gh_link(r, s))}">{esc(s)}</a></li>' for s in r["specs"]) + "</ul>"]
+    items = []
+    for s in r["specs"]:
+        if (r["name"], s) in DOCS:
+            items.append(f'<li><a class="doc" href="{esc(doc_page(r, s))}">{esc(s)}</a> '
+                         f'<a class="meta" href="{esc(gh_link(r, s))}" title="{esc(s)} on GitHub">↗</a></li>')
+        else:
+            items.append(f'<li><a href="{esc(gh_link(r, s))}">{esc(s)}</a></li>')
+    return ['<h2 id="contracts">Contracts and documents</h2><ul>' + "".join(items) + "</ul>"
+            + (DOC_JS if any((r["name"], s) in DOCS for s in r["specs"]) else "")]
 
 
 # ----------------------------------------------------------------------------- the overview pages
@@ -1587,6 +1717,18 @@ def main():
         nxt = pages[i + 1] if i + 1 < len(pages) else (None, MADE[0][0], MADE[0][1])
         write(name, page(title, render(fill(path.read_text(encoding="utf-8"), n)), name, nav, fam.made, nav[i], nxt))
 
+    # the repos' own documents (SPEC.md, docs/…): pages here, opened in a window from a component's page
+    for name, r in fam.repos.items():
+        for f in r.get("specs") or []:
+            body = doc_html(r, f)
+            if body is not None:
+                DOCS[(name, f)] = body
+    for (name, f), body in DOCS.items():
+        r = fam.repos[name]
+        head = (f'<p class="meta"><a href="c-{esc(name)}.html">{esc(name)}</a> · <code class="docname">{esc(f)}</code> · '
+                f'<a class="docgh" href="{esc(gh_link(r, f))}">Open on GitHub ↗</a></p>')
+        write(doc_page(r, f), page(f"{name} · {f}", head + f'<div class="mddoc">{body}</div>', "components.html",
+                                   nav, fam.made))
     write("components.html", page("Components", components_page(fam), "components.html", nav, fam.made))
     for name, r in fam.repos.items():
         write(f"c-{name}.html", page(name, component_page(fam, r), "components.html", nav, fam.made))

@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install markdown pyyaml
+      - run: pip install markdown pyyaml nh3   # nh3: cleans the repos' own documents shown on the site
       - name: Read the repos
         env:
           GH_TOKEN: ${{ github.token }}
