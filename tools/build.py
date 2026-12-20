@@ -76,7 +76,8 @@ S = {
     "config_from": "Emkay and Emkay Home ship",
     "storage": "tm-wide",
     "universe": False,                   # the map of every repo on the front page (tools/universe.py)
-    "history": True,                     # night by night: what changed, feeds, ☆ watching (tools/history.py)
+    "history": True,
+    "api": True,                         # api/: the atlas as JSON, and shields.io badges                     # night by night: what changed, feeds, ☆ watching (tools/history.py)
 }
 _conf = ROOT / "site.yaml"
 if _conf.exists():
@@ -1019,6 +1020,8 @@ def component_page(fam, r):
         b.append('<h2 id="health">Health</h2><ul>' + "".join(
             f'<li class="warn">{esc(h["what"])}: {h["html"]}</li>' for h in issues) + "</ul>")
     b += recent_changes(fam, r)
+    if S.get("api"):
+        b += badges_section(r)
     if S["history"]:
         b.append(WATCH_JS % {"store": S["storage"]})
     return "\n".join(b)
@@ -1657,6 +1660,113 @@ var q=f.value.trim().toLowerCase();document.querySelectorAll("#langs tr").forEac
 def bar(n, total):
     pct = round(100 * n / total) if total else 0
     return f'<span class="bar"><span style="width:{pct}%"></span></span> <span class="meta">{pct}%</span>'
+
+
+# ----------------------------------------------------------------------------- for other tools: api/ and badges
+
+API_VERSION = 1
+
+
+def api_repo(fam, r):
+    """Everything the atlas knows about one repo, for api/repos/<name>.json."""
+    name, p = r["name"], r["pyproject"] or {}
+    issues = [h for h in health(fam) if h["repo"] == name]
+    lint = (r.get("locale") or {}).get("lint") or {}
+    chk = channel_check(fam, r)
+    shared = []
+    for intent, others in collisions(fam, name).items():
+        for (o, oi), ss in sorted(others.items()):
+            shared.append({"intent": intent, "repo": o, "other_intent": oi, "sentences": len(ss), "example": ss[0]})
+    st, text = pypi_state(r)
+    return {
+        "api": API_VERSION, "made": fam.made, "name": name, "full": r["full"], "page": f'{S["url"]}c-{name}.html',
+        "kind": p.get("kind") or "app / tool", "summary": p.get("summary") or r.get("about") or "",
+        "package": p.get("package"), "version": p.get("version"), "commit": r.get("commit"), "date": r.get("date"),
+        "license": p.get("license"), "python": p.get("python"),
+        "pypi": dict(r.get("pypi") or {}, state=st, says=text) if st else None,
+        "channels": {c: {"installs": x["range"], "today": x["where"],
+                         "held_back": bool(x["in"] and x["clash"] and x["where"] == "inside"),
+                         "needs": [{"package": a, "wants": w, "channel_pins": pin} for a, w, pin in x["clash"]]}
+                     for c, x in chk.items() if x["in"] or x["clash"]},
+        "health": {"to_fix": sum(1 for h in issues if h["level"] == "warn"),
+                   "to_look_at": sum(1 for h in issues if h["level"] == "note"),
+                   "findings": [{"what": h["what"], "level": h["level"], "count": h.get("count") or 1,
+                                 "items": (h.get("items") or [])[:50]} for h in issues]},
+        "lint": {"errors": len(lint.get("errors") or []), "warnings": len(lint.get("warnings") or [])} if lint else None,
+        "sends": sorted(r["emits"]), "hears": sorted(r["listens"]),
+        "old_names": [{"old": m, "new": fam.modern[m], "spec": (fam.spec_of(m) or {}).get("spec")}
+                      for m in sorted(set(r["emits"]) | set(r["listens"])) if m in fam.modern],
+        "built_on": fam.deps(r), "used_by": fam.used_by(name),
+        "languages": r["locale"]["languages"],
+        "intents": {k: {"languages": v, "sentences_en": (r["locale"].get("samples") or {}).get(k)}
+                    for k, v in (r["locale"]["intent_files"] or {}).items()},
+        "shared_sentences": shared,
+        "settings": [{k: s.get(k) for k in ("name", "label", "type", "default", "options", "where")} for s in r["settings"]],
+        "changes": [{"date": d, **c} for d, c in (HIST["by_repo"].get(r["full"].lower()) or [])[:30]],
+    }
+
+
+def badge(label, message, color):
+    """A shields.io endpoint: https://img.shields.io/endpoint?url=<this file's address>"""
+    return {"schemaVersion": 1, "label": label, "message": message, "color": color, "namedLogo": "", "cacheSeconds": 3600}
+
+
+def write_api(fam):
+    """api/: the atlas as JSON for tools, MCP servers and skills – one file a repo, the messages, the channels,
+    the changes – and shields.io badges. Static files, remade every night; nothing to ask, nothing to run."""
+    api = SITE / "api"
+    for sub in ("repos", "badge"):
+        (api / sub).mkdir(parents=True, exist_ok=True)
+    dump = lambda path, data: path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    index = {}
+    for name, r in sorted(fam.repos.items()):
+        x = api_repo(fam, r)
+        dump(api / "repos" / f"{name}.json", x)
+        index[name] = {"full": x["full"], "kind": x["kind"], "version": x["version"], "package": x["package"],
+                       "summary": x["summary"][:160], "to_fix": x["health"]["to_fix"],
+                       "pypi": (x["pypi"] or {}).get("state"), "channels": sorted(x["channels"]),
+                       "languages": len(x["languages"]), "old_names": len(x["old_names"])}
+        # badges: its health in the atlas, and the OVOS channels that install it
+        warn = x["health"]["to_fix"]
+        dump(api / "badge" / f"{name}-health.json",
+             badge("OVOS Atlas", "healthy" if not warn else f"{warn} to fix", "brightgreen" if not warn else "orange"))
+        chans = [c for c, v in x["channels"].items() if v["installs"]]
+        dump(api / "badge" / f"{name}-channels.json",
+             badge("OVOS", " · ".join(chans) if chans else "in no channel", "blue" if chans else "lightgrey"))
+        if x["pypi"]:
+            pp = x["pypi"]
+            dump(api / "badge" / f"{name}-pypi.json",
+                 badge("PyPI", {"ok": pp.get("latest") or "released", "unreleased": "unreleased code",
+                                "behind": "code behind PyPI", "missing": "not on PyPI", "unknown": "unknown"}[pp["state"]],
+                       {"ok": "brightgreen", "unreleased": "yellow", "behind": "yellow", "missing": "red"}.get(pp["state"], "lightgrey")))
+    dump(api / "repos.json", {"api": API_VERSION, "made": fam.made, "repos": index})
+    msgs = {}
+    for m in sorted(fam.msgs):
+        info = fam.spec_of(m) or {}
+        msgs[m] = {"senders": fam.senders(m), "listeners": fam.listeners(m),
+                   "about": fam.description(m) or "", "also_as": fam.counterpart(m),
+                   "spec": info.get("spec"), "ovos": fam.is_ovos(m),
+                   "page": f'{S["url"]}bus-{slug(namespace(m))}.html#{slug(m)}'}
+    dump(api / "messages.json", {"api": API_VERSION, "made": fam.made, "messages": msgs})
+    dump(api / "channels.json", {"api": API_VERSION, "made": fam.made, "channels": {
+        c: {"constraints": info["url"], "pipeline": info.get("pipeline") or [], "pins": info["pins"]} for c, info in fam.channels.items()}})
+    dump(api / "changes.json", {"api": API_VERSION, "made": fam.made, "nights": HIST["nights"]})
+    dump(api / "index.json", {"api": API_VERSION, "made": fam.made, "site": S["url"], "files": {
+        "repos": "api/repos.json", "repo": "api/repos/<name>.json", "messages": "api/messages.json",
+        "channels": "api/channels.json", "changes": "api/changes.json",
+        "badge": "api/badge/<name>-{health,channels,pypi}.json (shields.io endpoint)",
+        "simulation": "sim.json, sim-<language>.json", "map": "universe.json"}})
+
+
+def badges_section(r):
+    """Copy-ready badges for a repo's README."""
+    name, base = r["name"], S["url"]
+    kinds = ["health", "channels"] + (["pypi"] if r.get("pypi") else [])
+    md = "\n".join(f'[![{k}](https://img.shields.io/endpoint?url={base}api/badge/{name}-{k}.json)]({base}c-{name}.html)' for k in kinds)
+    return [f'<details class="fold"><summary>Badges for its README, and its data as JSON</summary>'
+            f'<p>Shields.io badges, remade every night:</p><pre><code>{esc(md)}</code></pre>'
+            f'<p>Everything on this page as JSON: <a href="api/repos/{esc(name)}.json"><code>api/repos/{esc(name)}.json</code></a> '
+            '– see <a href="api/index.json">api/index.json</a> for the rest.</p></details>']
 
 
 # ----------------------------------------------------------------------------- night by night
@@ -2691,6 +2801,8 @@ def main():
     write("settings.html", page("Settings and configuration", settings_page(fam), "settings.html", nav, fam.made))
     write("health.html", page("Health", health_page(fam), "health.html", nav, fam.made))
     write("ecosystem.html", page("The ecosystem", ecosystem_page(fam), "ecosystem.html", nav, fam.made))
+    if S.get("api"):
+        write_api(fam)
     if S["history"]:
         write("changes.html", page("Changes", changes_page(fam), "changes.html", nav, fam.made))
     write("search.html", page("Search", search_page(), "search.html", nav, fam.made))
