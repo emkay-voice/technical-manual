@@ -651,12 +651,15 @@ JS = r"""<script>
     var set = {}, said = {}, slots = 0, common = 0, onlyS = 0, onlyU = 0, heavy = 0;
     words(sample).forEach(function (t) { if (t.charAt(0) === "{") slots++; else set[t] = 1; });
     u.forEach(function (t) { said[t] = 1; });
-    Object.keys(set).forEach(function (t) { if (said[t]) common += weight(t); else onlyS += weight(t); });
+    var shared = 0;
+    Object.keys(set).forEach(function (t) { if (said[t]) { common += weight(t); if (!LIGHT[t]) shared++; } else onlyS += weight(t); });
     Object.keys(said).forEach(function (t) { if (!set[t]) { onlyU += weight(t); if (!LIGHT[t]) heavy++; } });
     // a {slot} takes the real words it is filled with (not "it" or "me"), and a sentence with slots is a little less
     // sure than one said word for word
     onlyU = Math.max(0, onlyU - Math.min(heavy, slots));
-    return common ? common / (common + onlyS + onlyU) * Math.pow(0.92, slots) : 0;
+    // a template with slots that shares less than two real words with the sentence ("make {x} {y}" and "make me a
+    // sandwich") is mostly slots: it counts half
+    return common ? common / (common + onlyS + onlyU) * Math.pow(0.92, slots) * (slots && shared < 2 ? 0.5 : 1) : 0;
   }
   // a skill's .intent templates – (a|b), [maybe], {slot} – unfolded into its sentences, as ovos-spec-tools'
   // expand does (at most 400 a template, 1500 an intent), once for each intent
