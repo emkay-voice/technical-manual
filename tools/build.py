@@ -1725,7 +1725,7 @@ def write_api(fam):
         index[name] = {"full": x["full"], "kind": x["kind"], "version": x["version"], "package": x["package"],
                        "summary": x["summary"][:160], "to_fix": x["health"]["to_fix"],
                        "pypi": (x["pypi"] or {}).get("state"), "channels": sorted(x["channels"]),
-                       "languages": len(x["languages"]), "old_names": len(x["old_names"])}
+                       "languages": len(x["languages"]), "old_names": len(x["old_names"]), "built_on": x["built_on"]}
         # badges: its health in the atlas, and the OVOS channels that install it
         warn = x["health"]["to_fix"]
         dump(api / "badge" / f"{name}-health.json",
