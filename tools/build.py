@@ -76,6 +76,7 @@ S = {
     "config_from": "Emkay and Emkay Home ship",
     "storage": "tm-wide",
     "universe": False,                   # the map of every repo on the front page (tools/universe.py)
+    "history": True,                     # night by night: what changed, feeds, ☆ watching (tools/history.py)
 }
 _conf = ROOT / "site.yaml"
 if _conf.exists():
@@ -196,6 +197,12 @@ NOTE_JS = """<script>
 
 # What the technical manual adds to the manual's look.
 CSS += """
+button.watch { background:var(--card); color:var(--soft); border:1px solid var(--line); border-radius:999px; padding:1px 11px;
+  font:inherit; font-size:13px; cursor:pointer; margin-right:6px; vertical-align:1px; }
+button.watch[aria-pressed=true] { border-color:#ffb347; color:#ffb347; }
+#watched { margin:16px 0 20px; padding:12px 16px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+#watched h3 { margin:0 0 4px; font-size:17px; } #watched ul { margin:8px 0; padding-left:20px; } #watched li { margin:3px 0; }
+#watched button.seen { background:none; border:1px solid var(--line); color:var(--soft); border-radius:8px; padding:3px 12px; cursor:pointer; font:inherit; font-size:13px; }
 dialog.mddialog { width:min(920px, 94vw); max-height:88vh; padding:0; border:1px solid var(--line); border-radius:14px;
   background:var(--bg); color:var(--ink); box-shadow:0 24px 70px rgba(0,0,0,.65); overflow:hidden; }
 dialog.mddialog::backdrop { background:rgba(5,7,10,.72); backdrop-filter:blur(2px); }
@@ -905,6 +912,7 @@ def component_page(fam, r):
     icon = f'<img src="images/repos/{esc(name)}{Path(r["icon"]).suffix}" alt="">' if r.get("icon") else ""
     summary = p.get("summary") or r.get("about") or r.get("readme_first") or ""
     b = [f'<div class="head">{icon}<div><h1>{esc(name)}</h1>'
+         + (f'<button type="button" class="watch" data-w="{esc(name)}">☆ Watch</button> ' if S["history"] else "") +
          f'<span class="kind">{esc(p.get("kind"))}</span> <span class="meta">{esc(r["full"])}'
          f'{" · " + esc(p.get("version")) if p.get("version") else ""}</span></div></div>',
          f"<p>{esc(summary)}</p>"]
@@ -969,6 +977,9 @@ def component_page(fam, r):
     if issues:
         b.append('<h2 id="health">Health</h2><ul>' + "".join(
             f'<li class="warn">{esc(h["what"])}: {h["html"]}</li>' for h in issues) + "</ul>")
+    b += recent_changes(fam, r)
+    if S["history"]:
+        b.append(WATCH_JS % {"store": S["storage"]})
     return "\n".join(b)
 
 
@@ -1048,6 +1059,204 @@ def dependencies(fam, r):
         rows.append(("Outside " + S["the_family"], ", ".join(f"<code>{esc(x)}</code>" for x in others)))
     b.append("<table>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows) + "</table>")
     return b
+
+
+# ----------------------------------------------------------------------------- night by night
+
+#: what tools/history.py found: {"nights": [...], "by_repo": {owner/repo: [(date, change), …]}, "since"}
+HIST = {"nights": [], "by_repo": {}, "since": None}
+
+
+def snapshot(fam):
+    """Tonight's slim picture of every repo, for tomorrow's build to compare with (data/snapshot.json)."""
+    counts = defaultdict(lambda: {"warn": 0, "note": 0})
+    for h in health(fam):
+        if h["level"] in ("warn", "note"):
+            counts[h["repo"]][h["level"]] += h.get("count") or 1
+    out = {}
+    for name, r in fam.repos.items():
+        p = r["pyproject"] or {}
+        lint = (r.get("locale") or {}).get("lint") or {}
+        said = set(r["emits"]) | set(r["listens"])
+        out[r["full"].lower()] = {
+            "name": name, "full": r["full"], "kind": p.get("kind") or "app / tool", "version": p.get("version") or "",
+            "commit": (r.get("commit") or "")[:12], "emits": sorted(r["emits"]), "listens": sorted(r["listens"]),
+            "legacy": sorted(m for m in said if m in fam.modern),
+            "warn": counts[name]["warn"], "note": counts[name]["note"],
+            "lint": [len(lint.get("errors") or []), len(lint.get("warnings") or [])],
+            "deps": fam.deps(r), "channels": fam.channels_of(r) if fam.channels else {},
+            "languages": len(r["locale"]["languages"]),
+        }
+    return out
+
+
+def change_html(fam, c):
+    """One change, its message names linked to their pages and repo names to theirs."""
+    def item(x):
+        if c["kind"] == "deps" and x in fam.repos:
+            return f'<a href="c-{esc(x)}.html">{esc(x)}</a>'
+        if x in fam.msgs:
+            return f'<a href="bus-{slug(namespace(x))}.html#{slug(x)}"><code>{esc(x)}</code></a>'
+        return f"<code>{esc(x)}</code>"
+    items = c.get("items") or []
+    shown = ", ".join(item(x) for x in items[:8]) + (f' <span class="meta">+{len(items) - 8}</span>' if len(items) > 8 else "")
+    return esc(c["what"]) + (" " + shown if items else "")
+
+
+WATCH_JS = """<script>
+(function () {
+  var KEY = "%(store)s-watch", SEEN = "%(store)s-seen";
+  function get() { try { return JSON.parse(localStorage.getItem(KEY) || "[]"); } catch (e) { return []; } }
+  function put(l) { try { localStorage.setItem(KEY, JSON.stringify(l)); } catch (e) {} }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); }
+  document.querySelectorAll("button.watch").forEach(function (b) {
+    function show() { var on = get().indexOf(b.dataset.w) >= 0; b.textContent = on ? "★ Watching" : "☆ Watch";
+                      b.setAttribute("aria-pressed", on ? "true" : "false");
+                      b.title = on ? "Stop watching it (kept in this browser only)" : "Watch it: its changes show on the front page (kept in this browser only)"; }
+    b.addEventListener("click", function () { var l = get(), i = l.indexOf(b.dataset.w); if (i >= 0) l.splice(i, 1); else l.push(b.dataset.w); put(l); show(); });
+    show();
+  });
+  // the changes page: only the repos you watch
+  var only = document.getElementById("only-watched");
+  if (only) only.addEventListener("change", function () {
+    var l = get();
+    document.querySelectorAll("li[data-r]").forEach(function (li) { li.hidden = only.checked && l.indexOf(li.dataset.r) < 0; });
+  });
+  // the front page: your repos, changed since your last visit
+  var box = document.getElementById("watched"), list = get();
+  if (!box || !list.length) return;
+  fetch("data/changes.json").then(function (r) { return r.json(); }).then(function (nights) {
+    var seen = ""; try { seen = localStorage.getItem(SEEN) || ""; } catch (e) {}
+    var per = {};
+    list.forEach(function (n) { per[n] = []; });
+    nights.forEach(function (night) {
+      if (seen && night.date <= seen) return;
+      night.changes.forEach(function (c) { if (per[c.name]) per[c.name].push([night.date, c]); });
+    });
+    var rows = list.slice().sort().map(function (n) {
+      var cs = per[n];
+      return '<li><a data-c="' + esc(n) + '">' + esc(n) + "</a>" + (cs.length ?
+        ": " + cs.slice(0, 6).map(function (x) { return esc(x[1].what) + (x[1].items ? " " + esc(x[1].items.slice(0, 3).join(", ")) + (x[1].items.length > 3 ? " …" : "") : ""); }).join("; ") +
+        (cs.length > 6 ? ' <span class="meta">+' + (cs.length - 6) + "</span>" : "") : ' <span class="meta">– nothing new</span>') + "</li>";
+    });
+    var changed = list.filter(function (n) { return per[n].length; }).length;
+    box.innerHTML = "<h3>☆ Your repos" + (seen ? " – since your last visit, " + esc(seen) : "") + "</h3>" +
+      '<p class="meta">' + changed + " of " + list.length + " changed. Kept in this browser only; " +
+      '<a href="changes.html">every change</a>.</p><ul>' + rows.join("") + '</ul><button type="button" class="seen">Mark as seen</button>';
+    box.querySelectorAll("a[data-c]").forEach(function (a) { a.href = "c-" + encodeURIComponent(a.dataset.c) + ".html"; });
+    box.hidden = false;
+    box.querySelector(".seen").addEventListener("click", function () {
+      try { localStorage.setItem(SEEN, nights.length ? nights[0].date : ""); } catch (e) {}
+      box.querySelector(".seen").textContent = "Seen ✓";
+    });
+  }).catch(function () {});
+})();
+</script>"""
+
+
+def recent_changes(fam, r):
+    """A component's own changes, night by night, with its feed and the ☆."""
+    if not S["history"]:
+        return []
+    items = HIST["by_repo"].get(r["full"].lower()) or []
+    feed = f"feeds/{slug(r['name'])}.xml"
+    b = ['<h2 id="changes">Recent changes</h2>',
+         f'<p>Night by night, as the atlas read it{(" since " + esc(HIST["since"])) if HIST["since"] else ""}. '
+         f'<a href="{feed}">Its feed</a> · <a href="changes.html">every repo\'s</a>.</p>']
+    if items:
+        b.append("<ul>" + "".join(f'<li><span class="meta">{esc(d)}</span> {change_html(fam, c)}</li>' for d, c in items[:40]) + "</ul>")
+    else:
+        b.append('<p class="meta">Nothing has changed since then.</p>')
+    return b
+
+
+def changes_page(fam):
+    feeds = ('<a href="feeds/all.xml">everything</a>, one for each owner (as '
+             + ", ".join(f'<a href="feeds/owner-{slug(o)}.xml">{esc(o)}</a>'
+                         for o in sorted({r["full"].split("/")[0] for r in fam.repos.values()}, key=str.lower)[:3])
+             + ' …) and one for each repo, linked from its page')
+    b = ["<h1>Changes</h1>",
+         f"<p>What changed in {S['the_family']}, night by night: new and gone repos, versions, the bus messages they send "
+         "and hear, Health, ovos-spec-lint, legacy names, dependencies, OpenVoiceOS' channels and languages. "
+         f"Kept for the last nights; as feeds too: {feeds}.</p>",
+         '<p><label><input type="checkbox" id="only-watched"> only the repos I watch (☆ on a repo\'s page, kept in this browser)</label></p>']
+    for night in HIST["nights"]:
+        cs = night["changes"]
+        b.append(f'<h2 id="{esc(night["date"])}">{esc(night["date"])}</h2>')
+        if night.get("first") and not cs:
+            b.append(f'<p class="meta">The night the atlas began keeping its history.</p>')
+            continue
+        if not cs:
+            b.append('<p class="meta">Nothing changed.</p>')
+            continue
+        per = defaultdict(list)
+        for c in cs:
+            per[c["name"]].append(c)
+        b.append(f'<p class="meta">{len(cs)} changes in {len(per)} repos.</p><ul>' + "".join(
+            f'<li data-r="{esc(n)}"><a href="c-{esc(n)}.html">{esc(n)}</a>: ' + "; ".join(change_html(fam, c) for c in per[n]) + "</li>"
+            for n in sorted(per, key=str.lower)) + "</ul>")
+    b.append(WATCH_JS % {"store": S["storage"]})
+    return "\n".join(b)
+
+
+def write_history(fam, n):
+    """Tonight's snapshot, changes and numbers, and the feeds, into site/data and site/feeds."""
+    import history
+    base = S["url"]
+    snap = snapshot(fam)
+    prev = history.fetch(base, "snapshot.json")
+    date = fam.made[:10]
+    changes = history.diff(prev, snap) if prev else []
+    nights = history.merge(history.fetch(base, "changes.json"), date, fam.made, changes)
+    numbers = {k: v for k, v in n.items() if isinstance(v, int)}
+    numbers["legacy"] = sum(len(s["legacy"]) for s in snap.values())
+    numbers["warn"] = sum(s["warn"] for s in snap.values())
+    numbers["lint_errors"] = sum(s["lint"][0] for s in snap.values())
+    lines = history.stats(history.fetch(base, "stats.json"), date, numbers)
+    (SITE / "data").mkdir(exist_ok=True)
+    for name, data in (("snapshot.json", snap), ("changes.json", nights), ("stats.json", lines)):
+        (SITE / "data" / name).write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    HIST["nights"] = nights
+    HIST["since"] = nights[-1]["date"] if nights else None
+    by_repo = defaultdict(list)
+    for night in nights:
+        for c in night["changes"]:
+            by_repo[c["repo"]].append((night["date"], c))
+    HIST["by_repo"] = by_repo
+
+    # the feeds: everything, per owner, per repo
+    feeds = SITE / "feeds"
+    feeds.mkdir(exist_ok=True)
+    url = S["url"]
+
+    def entries(select, key, link):
+        out = []
+        for night in nights:
+            cs = [c for c in night["changes"] if select(c)]
+            if not cs:
+                continue
+            html_ = "<ul>" + "".join(f"<li><b>{esc(c['name'])}</b>: {change_html(fam, c)}</li>" for c in cs) + "</ul>"
+            html_ = re.sub(r'href="(?!https?:)', f'href="{url}', html_)
+            title = (f"{night['date']}: " + (f"{len(cs)} changes" if len(cs) > 1 else cs[0]["what"]))
+            out.append({"id": f"tag:emkay.ai,2026:{S['repo']}/{key}/{night['date']}", "title": title,
+                        "updated": night["date"], "link": link(night), "html": html_})
+        return out
+
+    (feeds / "all.xml").write_text(history.atom(
+        f"tag:emkay.ai,2026:{S['repo']}/all", f"{S['title']}: every change", f"{url}feeds/all.xml", f"{url}changes.html",
+        entries(lambda c: True, "all", lambda night: f"{url}changes.html#{night['date']}")), encoding="utf-8")
+    for owner in {r["full"].split("/")[0] for r in fam.repos.values()}:
+        o = owner.lower()
+        (feeds / f"owner-{slug(owner)}.xml").write_text(history.atom(
+            f"tag:emkay.ai,2026:{S['repo']}/owner/{o}", f"{S['title']}: {owner}", f"{url}feeds/owner-{slug(owner)}.xml",
+            f"{url}changes.html", entries(lambda c, o=o: c["repo"].split("/")[0] == o, f"owner/{o}",
+                                          lambda night: f"{url}changes.html#{night['date']}")), encoding="utf-8")
+    for name, r in fam.repos.items():
+        full = r["full"].lower()
+        (feeds / f"{slug(name)}.xml").write_text(history.atom(
+            f"tag:emkay.ai,2026:{S['repo']}/repo/{full}", f"{S['title']}: {name}", f"{url}feeds/{slug(name)}.xml",
+            f"{url}c-{name}.html", entries(lambda c, full=full: c["repo"] == full, f"repo/{full}",
+                                          lambda night, name=name: f"{url}c-{name}.html#changes")), encoding="utf-8")
 
 
 def data_cell(fam, m, repo=None, side=None):
@@ -1779,8 +1988,16 @@ def main():
     pages = chapters()
     nav = [(None, "index.html", "Contents")] + pages
     n = numbers(fam)
+    if S["history"]:
+        if ("changes.html", "Changes") not in MADE:
+            MADE.append(("changes.html", "Changes"))
+        write_history(fam, n)
     readme = fill((ROOT / "README.md").read_text(encoding="utf-8"), n)
     front = render(readme)
+    if S["history"]:
+        at = front.find("</p>", front.find("</h1>"))
+        at = at + 4 if at >= 0 else 0
+        front = front[:at] + '<section id="watched" hidden></section>' + WATCH_JS % {"store": S["storage"]} + front[at:]
     if S["universe"]:
         import universe
         data = universe.make(fam, lambda r: (r["pyproject"] or {}).get("kind") or "app / tool", PANEL)
@@ -1818,6 +2035,8 @@ def main():
         write(f"bus-{slug(space)}.html", page(space, namespace_page(fam, space, msgs), "bus.html", nav, fam.made))
     write("settings.html", page("Settings and configuration", settings_page(fam), "settings.html", nav, fam.made))
     write("health.html", page("Health", health_page(fam), "health.html", nav, fam.made))
+    if S["history"]:
+        write("changes.html", page("Changes", changes_page(fam), "changes.html", nav, fam.made))
     write("search.html", page("Search", search_page(), "search.html", nav, fam.made))
     (SITE / "family.json").write_text(json.dumps(peek_data(fam), ensure_ascii=False, separators=(",", ":"), default=str),
                                     encoding="utf-8")
