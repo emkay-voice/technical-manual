@@ -723,6 +723,9 @@ class Family:
                 self.msgs[m]["doc"].setdefault(("ovos-spec-tools", "emits"), {"about": info["about"]})
         # OpenVoiceOS' release channels (stable, testing, alpha): the version range each installs
         self.channels = catalog.get("channels") or {}
+        # the bridge between the two names is ovos-bus-client 2.x, which reads ovos-spec-tools' migration
+        # map: a channel that installs ovos-spec-tools has it, the others speak only the Mycroft-era names
+        self.bridged = {c: "ovos-spec-tools" in info["pins"] for c, info in self.channels.items()}
         # names with {…} in the code: let concrete names count for them, and the other way round
         self.patterns = [(pattern(m), m) for m in list(self.msgs) if pattern(m)]
 
@@ -742,6 +745,30 @@ class Family:
             return self.legacy[m]
         x = re.fullmatch(r"(.+):stop", m)
         return x.group(1) + ".stop" if x and self.spec_topics else None
+
+    def name_pairs(self, r):
+        """Each Mycroft-era / ovos.* pair the repo uses, per side:
+        [{"old", "new", "side", "state", "verdict"}], where state is "old" (only the old name),
+        "both" or "new" (only the ovos.* name), and verdict is name_verdict()'s."""
+        out = []
+        if r["name"] in ("ovos-bus-client", "ovos-spec-tools"):    # the bridge itself names both, by design
+            return out
+        bridged = self.brings_bridge(r) or self.bridged.get("stable", False)
+        for side in ("emits", "listens"):
+            have = set(r[side])
+            pairs = {(m, self.modern[m]) for m in have if m in self.modern} | \
+                    {(self.legacy[m], m) for m in have if m in self.legacy}
+            for old, new in sorted(pairs):
+                state = "both" if old in have and new in have else ("old" if old in have else "new")
+                out.append({"old": old, "new": new, "side": side, "state": state,
+                            "verdict": name_verdict(side, state, bridged)})
+        return out
+
+    @staticmethod
+    def brings_bridge(r):
+        """A repo that needs ovos-spec-tools installs only where the bridge is (OpenVoiceOS' own
+        alpha-line packages do): for it the ovos.* names are ready today."""
+        return any(re.match(r"ovos[-_.]spec[-_.]tools\b", x, re.I) for x in ((r["pyproject"] or {}).get("requires") or []))
 
     def spec_of(self, m):
         """{"name", "spec", "about"} of a topic ovos-spec-tools names (also by its legacy name), or None."""
@@ -1282,20 +1309,63 @@ def channel_section(fam, r, chk):
             "<table>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows) + "</table>"]
 
 
+def name_verdict(side, state, bridged):
+    """How a repo's use of one Mycroft-era / ovos.* pair stands: "ok", "move" (change it now) or "wait"
+    (works today, but only where the bridge is). While stable has no bridge: hear both names, send the old
+    one (the bridge sends the ovos.* name for it where there is one). Once stable has it: the ovos.* name."""
+    if bridged:
+        return "ok" if state == "new" or (side == "listens" and state == "both") else "move"
+    if side == "listens":
+        return {"both": "ok", "old": "move", "new": "wait"}[state]
+    return {"old": "ok", "both": "wait", "new": "wait"}[state]
+
+
+NAME_STATE = {"old": "old name only", "both": "both names", "new": "ovos.* name only"}
+NAME_VERDICT = {"ok": ("ok", "✓ ready"), "move": ("note", "change"), "wait": ("note", "waits for stable")}
+
+
+def names_todo(pairs):
+    return [p for p in pairs if p["verdict"] != "ok"]
+
+
+def bridge_line(fam):
+    """Which channels have ovos-bus-client's bridge between the two names, in a sentence."""
+    if not fam.bridged:
+        return ""
+    yes = [c for c, b in fam.bridged.items() if b]
+    no = [c for c, b in fam.bridged.items() if not b]
+    if not no:
+        return "Every channel has the bridge. "
+    return (f"Today {', '.join(yes) or 'no channel'} has the bridge (ovos-bus-client 2.x with ovos-spec-tools), "
+            f"{', '.join(no)} not: there a message is heard only by the name it was sent with. ")
+
+
 def migration(fam, r):
-    """The Mycroft-era names it still uses, and the ovos.* names they have now."""
-    said = [(m, side) for side in ("emits", "listens") for m in sorted(r[side]) if m in fam.modern]
-    if not said:
+    """The message pairs with a Mycroft-era and an ovos.* name it uses, how, and whether that is ready."""
+    pairs = fam.name_pairs(r)
+    if not pairs:
         return []
+    todo = names_todo(pairs)
+
+    def link(m):
+        return msg_link(fam, m) if m in fam.msgs else "<code>" + esc(m) + "</code>"
     rows = "".join(
-        f'<tr><td>{msg_link(fam, m)}</td><td>{"sends" if side == "emits" else "hears"}</td>'
-        f'<td>{msg_link(fam, fam.modern[m]) if fam.modern[m] in fam.msgs else "<code>" + esc(fam.modern[m]) + "</code>"}</td>'
-        f'<td>{esc((fam.spec_of(m) or {}).get("spec") or "")}</td></tr>' for m, side in said)
-    return ['<h2 id="migration">Moving to the ovos.* names</h2>',
-            f"<p>{len(said)} of its messages still use the Mycroft-era name. ovos-bus-client bridges them while it runs, "
-            "so nothing is broken today; the new name is what OpenVoiceOS' specifications use (ovos-spec-tools' "
-            "migration map).</p>",
-            f"<table><tr><th>Old name</th><th></th><th>New name</th><th>Spec</th></tr>{rows}</table>"]
+        f'<tr><td>{link(p["old"])}</td><td>{link(p["new"])}</td><td>{"sends" if p["side"] == "emits" else "hears"}</td>'
+        f'<td>{NAME_STATE[p["state"]]}</td><td><span class={NAME_VERDICT[p["verdict"]][0]}>{NAME_VERDICT[p["verdict"]][1]}</span></td>'
+        f'<td>{esc((fam.spec_of(p["old"]) or {}).get("spec") or "")}</td></tr>' for p in pairs)
+    own = fam.brings_bridge(r)
+    stable = fam.bridged.get("stable", False) or own
+    rule = (("It needs ovos-spec-tools, so it runs only where the bridge is. " if own else "") +
+            "Ready means: hears the ovos.* name, and sends it." if stable else
+            "Ready means, until stable has the bridge: <b>hears both names</b> (on a bus with the bridge "
+            "ovos-bus-client runs the handler once), and <b>sends the old name</b> (the bridge sends the ovos.* "
+            "name for it). Sending only the ovos.* name, or hearing only it, works only where the bridge is.")
+    return ['<h2 id="migration">The ovos.* names</h2>',
+            f"<p>OpenVoiceOS' specifications give {len(pairs)} of the messages it uses a new <code>ovos.*</code> name "
+            f"(ovos-spec-tools' migration map). {bridge_line(fam)}{rule}</p>",
+            f"<p>{'All ready.' if not todo else f'{len(todo)} to look at.'}</p>",
+            "<table><tr><th>Old name</th><th>New name</th><th></th><th>Uses</th><th></th><th>Spec</th></tr>"
+            f"{rows}</table>"]
 
 
 #: every skill's sentences, unfolded once: {repo: {intent: [sentence, …]}} and {sentence: {(repo, intent)}}
@@ -1434,7 +1504,8 @@ def report_card(fam, r, issues, chk):
     note = sum(1 for h in issues if h["level"] == "note")
     lint = (r.get("locale") or {}).get("lint") or {}
     errs, wns = len(lint.get("errors") or []), len(lint.get("warnings") or [])
-    legacy = len({m for m in set(r["emits"]) | set(r["listens"]) if m in fam.modern})
+    pairs = fam.name_pairs(r)
+    legacy = len(names_todo(pairs))
     described = bool(r.get("busdoc_from") or (r.get("busdoc") and not r["busdoc"].get("error")))
     langs = len(r["locale"]["languages"])
     clash = collisions(fam, r["name"])
@@ -1452,7 +1523,8 @@ def report_card(fam, r, issues, chk):
                           "ovos-spec-lint" if not (errs or wns) else "lint: errors · warnings", "#health"))
     if said:
         tiles.append(tile("ok" if not legacy else "note", "✓" if not legacy else str(legacy),
-                          "ovos.* names" if not legacy else "old names to move", "#migration" if legacy else "#sends"))
+                          "ovos.* names ready" if not legacy else "ovos.* names to look at",
+                          "#migration" if pairs else "#sends"))
         tiles.append(tile("ok" if described else "warn", "✓" if described else "✗", "bus.yaml" if described else "not described",
                           "#sends"))
     if r["locale"]["intent_files"]:
@@ -1531,11 +1603,10 @@ def eco_specs(fam):
     for topic, info in fam.spec_topics.items():
         specs[whole(info.get("spec"))]["topics"].add(topic)
     for name, r in fam.repos.items():
-        for m in set(r["emits"]) | set(r["listens"]):
-            if m in fam.spec_topics:
-                specs[whole(fam.spec_topics[m].get("spec"))]["new"].add(name)
-            elif m in fam.modern:
-                specs[whole((fam.spec_of(m) or {}).get("spec"))]["old"].add(name)
+        for p in fam.name_pairs(r):
+            specs[whole((fam.spec_of(p["old"]) or {}).get("spec"))]["new" if p["verdict"] == "ok" else "old"].add(name)
+    for v in specs.values():
+        v["new"] -= v["old"]       # ready: every pair of that spec it uses is
     return dict(sorted(specs.items()))
 
 
@@ -1620,19 +1691,28 @@ def ecosystem_page(fam):
             f'<td>{"<span class=note>" + str(len(v["old"])) + "</span>" if v["old"] else "<span class=ok>0</span>"}</td>'
             f'<td>{bar(len(v["new"]), len(v["new"] | v["old"]))}</td></tr>' for sp, v in specs.items())
         b.append('<h2 id="specs">OpenVoiceOS\' specifications</h2>'
-                 "<p>Each specification ovos-spec-tools knows, its bus topics, the repos that use them by their "
-                 "<code>ovos.*</code> name, and those still on the Mycroft-era name (bridged by ovos-bus-client, so "
-                 "they work – but the old names are on their way out). A repo can be in both columns.</p>"
-                 f"<table><tr><th>Spec</th><th>Topics</th><th>Repos on the new names</th><th>… on old names</th><th>Moved</th></tr>{rows}</table>")
-        old = defaultdict(set)
+                 "<p>Each specification ovos-spec-tools knows, its bus topics, the repos whose use of its renamed "
+                 "messages is ready, and those with something to look at. " + bridge_line(fam) +
+                 ("Ready means hearing and sending the <code>ovos.*</code> name." if fam.bridged.get("stable") else
+                  "Until stable has the bridge, ready means hearing both names and sending the old one: that works "
+                  "on every channel, and the bridge sends the <code>ovos.*</code> name where it is.") + "</p>"
+                 f"<table><tr><th>Spec</th><th>Topics</th><th>Repos ready</th><th>… to look at</th><th>Ready</th></tr>{rows}</table>")
+        todo = {}
         for name, r in fam.repos.items():
-            for m in set(r["emits"]) | set(r["listens"]):
-                if m in fam.modern:
-                    old[name].add(m)
-        if old:
-            b.append("<details><summary>The repos still on old names</summary><ul>" + "".join(
-                f'<li><a href="c-{esc(n)}.html#migration">{esc(n)}</a>: ' + ", ".join(f"<code>{esc(m)}</code>" for m in sorted(ms)) + "</li>"
-                for n, ms in sorted(old.items(), key=lambda x: (-len(x[1]), x[0]))) + "</ul></details>")
+            t = names_todo(fam.name_pairs(r))
+            if t:
+                todo[name] = t
+        if todo:
+            how = {("listens", "old"): "hear the ovos.* name too", ("listens", "new"): "hear the old name too",
+                   ("emits", "new"): "send the old name", ("emits", "both"): "send only the old name",
+                   ("emits", "old"): "send the ovos.* name"}
+            later = {**how, ("emits", "both"): "send only the ovos.* name"}
+            ways = lambda n: later if fam.bridged.get("stable") or fam.brings_bridge(fam.repos[n]) else how
+            b.append(f"<details><summary>The {len(todo)} repos with names to look at</summary><ul>" + "".join(
+                f'<li><a href="c-{esc(n)}.html#migration">{esc(n)}</a>: ' + ", ".join(
+                    f'<code>{esc(p["old"] if p["state"] == "old" else p["new"])}</code> ({ways(n).get((p["side"], p["state"]), "")})'
+                    for p in ps) + "</li>"
+                for n, ps in sorted(todo.items(), key=lambda x: (-len(x[1]), x[0]))) + "</ul></details>")
 
     data = eco_data(fam)
     b.append(f'<h2 id="data">Message data ({len(data)})</h2>'
@@ -1714,6 +1794,7 @@ def api_repo(fam, r):
         "sends": sorted(r["emits"]), "hears": sorted(r["listens"]),
         "old_names": [{"old": m, "new": fam.modern[m], "spec": (fam.spec_of(m) or {}).get("spec")}
                       for m in sorted(set(r["emits"]) | set(r["listens"])) if m in fam.modern],
+        "names": [dict(p, side="sends" if p["side"] == "emits" else "hears") for p in fam.name_pairs(r)],
         "built_on": fam.deps(r), "used_by": fam.used_by(name),
         "languages": r["locale"]["languages"],
         "intents": {k: {"languages": v, "sentences_en": (r["locale"].get("samples") or {}).get(k)}
@@ -1743,7 +1824,8 @@ def write_api(fam):
         index[name] = {"full": x["full"], "kind": x["kind"], "version": x["version"], "package": x["package"],
                        "summary": x["summary"][:160], "to_fix": x["health"]["to_fix"],
                        "pypi": (x["pypi"] or {}).get("state"), "channels": sorted(x["channels"]),
-                       "languages": len(x["languages"]), "old_names": len(x["old_names"]), "built_on": x["built_on"]}
+                       "languages": len(x["languages"]), "old_names": len(x["old_names"]),
+                       "names_to_look_at": sum(1 for p in x["names"] if p["verdict"] != "ok"), "built_on": x["built_on"]}
         # badges: its health in the atlas, and the OVOS channels that install it
         warn = x["health"]["to_fix"]
         dump(api / "badge" / f"{name}-health.json",
