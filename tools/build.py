@@ -197,6 +197,12 @@ NOTE_JS = """<script>
 
 # What the technical manual adds to the manual's look.
 CSS += """
+details.fold { border:1px solid var(--line); border-radius:10px; margin:6px 0; padding:0 12px; background:var(--card); }
+details.fold > summary { padding:8px 0; cursor:pointer; } details.fold[open] > summary { border-bottom:1px solid var(--line); margin-bottom:8px; }
+details.fold pre { max-height:480px; overflow:auto; }
+input.filter { font:inherit; width:min(420px, 100%); padding:6px 10px; border-radius:8px; border:1px solid var(--line);
+  background:var(--card); color:inherit; }
+#setopen { font:inherit; font-size:13px; padding:5px 12px; border-radius:8px; border:1px solid var(--line); background:none; color:var(--soft); cursor:pointer; }
 .card { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0 18px; }
 .card .tile { display:flex; flex-direction:column; min-width:92px; padding:8px 12px; border-radius:12px; text-decoration:none;
   background:var(--card); border:1px solid var(--line); color:var(--soft); }
@@ -1669,8 +1675,8 @@ def settings_tables(r):
     if hidden:
         out.append("<p>Also read from the skill's settings, with no field on a page: " +
                    ", ".join(f'<code>{esc(k)}</code>' for k in hidden) + ".</p>")
-    for c in r.get("config") or []:
-        out.append(f'<h3>{esc(c["file"])}</h3><pre><code>{esc(json.dumps(c["data"], indent=2, ensure_ascii=False))}</code></pre>')
+    if r.get("config"):
+        out.append('<h3 id="configuration">Configuration it brings</h3>' + "".join(config_fold(r, c) for c in r["config"]))
     return out
 
 
@@ -2054,19 +2060,66 @@ def settings_page(fam):
          "(<code>controlpanel.json</code>) and <code>settingsmeta.json</code>, and the <code>mycroft.conf</code> "
          f'{S["config_from"]}. How OpenVoiceOS\' configuration is layered is in its '
          f'<a href="{OVOS_MANUAL}110-config/">technical manual</a>.</p>']
-    for r in sorted(fam.repos.values(), key=lambda r: r["name"]):
-        if r.get("config"):
-            for c in r["config"]:
-                b.append(f'<h2 id="conf-{slug(r["name"] + c["file"])}"><a href="c-{r["name"]}.html">{esc(r["name"])}</a> '
-                         f'· {esc(c["file"])}</h2><pre><code>{esc(json.dumps(c["data"], indent=2, ensure_ascii=False))}</code></pre>')
-    b.append("<h2>Settings per component</h2><table><tr><th>Component</th><th>Key</th><th>Type</th><th>Default</th><th>Stored in</th></tr>")
-    for r in sorted(fam.repos.values(), key=lambda r: r["name"]):
-        for s in r["settings"]:
-            b.append(f'<tr><td><a href="c-{r["name"]}.html#settings">{esc(r["name"])}</a></td><td><code data-s="{esc(r["name"])}/{esc(s["name"])}">{esc(s["name"])}</code></td>'
-                     f'<td>{esc(s.get("type"))}</td><td><code>{esc(json.dumps(s.get("default"), ensure_ascii=False)) if s.get("default") is not None else ""}</code></td>'
-                     f'<td>{esc(s.get("where") or "")}</td></tr>')
-    b.append("</table>")
+    with_settings = [r for r in sorted(fam.repos.values(), key=lambda r: r["name"]) if r["settings"]]
+    with_conf = [(r, c) for r in sorted(fam.repos.values(), key=lambda r: r["name"]) for c in r.get("config") or []]
+    n_set = sum(len(r["settings"]) for r in with_settings)
+    b.append(f'<p class="meta">{n_set} settings in {len(with_settings)} components, and {len(with_conf)} configuration file{"" if len(with_conf) == 1 else "s"}. '
+             "Everything is folded: open the one you want, or filter.</p>"
+             '<p><input type="search" id="setfilter" class="filter" placeholder="Filter: a component, a key, a value …" '
+             'aria-label="Filter settings and configuration"> <button type="button" id="setopen">Open all shown</button></p>')
+    b.append(f'<h2 id="settings">Settings per component ({len(with_settings)})</h2>'
+             "<p>What a user can change, as its control-panel page shows it.</p>")
+    for r in with_settings:
+        names = list(dict.fromkeys(s["name"] for s in r["settings"]))
+        keys = ", ".join(names[:6]) + (" …" if len(names) > 6 else "")
+        rows = "".join(
+            f'<tr><td><code data-s="{esc(r["name"])}/{esc(s["name"])}">{esc(s["name"])}</code></td><td>{esc(s.get("label") or "")}</td>'
+            f'<td>{esc(s.get("type"))}</td><td><code>{esc(json.dumps(s.get("default"), ensure_ascii=False)) if s.get("default") is not None else ""}</code></td>'
+            f'<td>{esc(s.get("where") or "")}</td></tr>' for s in r["settings"])
+        b.append(f'<details class="fold" id="set-{slug(r["name"])}"><summary><b>{esc(r["name"])}</b> '
+                 f'<span class="meta">{len(r["settings"])} · {esc(keys)}</span></summary>'
+                 + "".join(settings_preview(r)) +
+                 f'<table><tr><th>Key</th><th>Label</th><th>Type</th><th>Default</th><th>Stored in</th></tr>{rows}</table>'
+                 f'<p><a href="c-{esc(r["name"])}.html#settings">Its page →</a></p></details>')
+    if with_conf:
+        b.append(f'<h2 id="configuration">Configuration files ({len(with_conf)})</h2>'
+                 "<p>The <code>mycroft.conf</code> and other configuration a component brings. Folded, with its top-level "
+                 "keys shown, since some are long.</p>")
+        for r, c in with_conf:
+            b.append(config_fold(r, c, link=True))
+    b.append(FOLD_JS)
     return "\n".join(b)
+
+
+def config_fold(r, c, link=False):
+    """One configuration file, folded: its top-level keys in the summary, the JSON when opened."""
+    data = c["data"]
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    keys = list(data) if isinstance(data, dict) else []
+    shown = ", ".join(keys[:8]) + (f" … +{len(keys) - 8}" if len(keys) > 8 else "")
+    who = (f'<b><a href="c-{esc(r["name"])}.html">{esc(r["name"])}</a></b> · ' if link else "")
+    return (f'<details class="fold" id="conf-{slug(r["name"] + c["file"])}"><summary>{who}<code>{esc(c["file"])}</code> '
+            f'<span class="meta">{text.count(chr(10)) + 1} lines{" · " + esc(shown) if shown else ""}</span></summary>'
+            f'<pre><code>{esc(text)}</code></pre></details>')
+
+
+FOLD_JS = """<script>
+(function () {
+  var box = document.getElementById("setfilter"), all = document.getElementById("setopen");
+  if (!box) return;
+  var folds = Array.prototype.slice.call(document.querySelectorAll("details.fold"));
+  box.addEventListener("input", function () {
+    var q = box.value.trim().toLowerCase();
+    folds.forEach(function (d) { d.hidden = q && d.textContent.toLowerCase().indexOf(q) < 0; });
+  });
+  all.addEventListener("click", function () {
+    var shown = folds.filter(function (d) { return !d.hidden; }), open = shown.some(function (d) { return !d.open; });
+    shown.forEach(function (d) { d.open = open; });
+    all.textContent = open ? "Close all" : "Open all shown";
+  });
+  if (location.hash) { var d = document.getElementById(location.hash.slice(1)); if (d && d.tagName === "DETAILS") d.open = true; }
+})();
+</script>"""
 
 
 # ----------------------------------------------------------------------------- health
