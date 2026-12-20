@@ -935,11 +935,9 @@ def component_page(fam, r):
     if p.get("license"):
         rows.append(("Licence", esc(p["license"])))
     deps = fam.deps(r)
-    rows.append((f"Uses ({S['in']})", links(deps)))
-    rows.append((f"Used by ({S['in']})", links(fam.used_by(name))))
-    others = [req for req in p.get("requires") or [] if norm(re.split(r"[<>=!~;\[ ]", req, maxsplit=1)[0]) not in fam.by_package]
-    if others:
-        rows.append(("Other dependencies", ", ".join(f"<code>{esc(x)}</code>" for x in others)))
+    if deps or fam.used_by(name):
+        rows.append(("Dependencies", f'built on {len(deps)}, used by {len(fam.used_by(name))} in {S["the_family"]} – '
+                                     '<a href="#dependencies">below</a>'))
     loc = r["locale"]
     translate = localize_url(r)
     if loc["languages"] or translate:
@@ -963,6 +961,7 @@ def component_page(fam, r):
     if d:
         b.append("<h2 id=\"diagram\">Bus messages at a glance</h2>" + d)
     b += bus_tables(fam, r)
+    b += dependencies(fam, r)
     b += settings_tables(r)
     b += intents_table(r)
     b += contracts(r)
@@ -971,6 +970,84 @@ def component_page(fam, r):
         b.append('<h2 id="health">Health</h2><ul>' + "".join(
             f'<li class="warn">{esc(h["what"])}: {h["html"]}</li>' for h in issues) + "</ul>")
     return "\n".join(b)
+
+
+_DEPS = {}
+
+
+def dep_maps(fam):
+    """{repo: what it is built on} and {repo: what is built on it}, in the family, made once."""
+    if id(fam) not in _DEPS:
+        on = {n: fam.deps(r) for n, r in fam.repos.items()}
+        by = defaultdict(list)
+        for n, ds in on.items():
+            for d in ds:
+                by[d].append(n)
+        _DEPS[id(fam)] = (on, {k: sorted(v) for k, v in by.items()})
+    return _DEPS[id(fam)]
+
+
+def reach(start, graph):
+    """Everything start leads to in graph, through any number of steps (start itself not counted)."""
+    seen, todo = set(), list(graph.get(start, []))
+    while todo:
+        x = todo.pop()
+        if x not in seen and x != start:
+            seen.add(x)
+            todo += graph.get(x, [])
+    return seen
+
+
+def dependencies(fam, r):
+    """What a repo is built on and what is built on it, directly and through others (pyproject.toml)."""
+    on, by = dep_maps(fam)
+    name = r["name"]
+    p = r["pyproject"] or {}
+    built, users = on.get(name, []), by.get(name, [])
+    wanted, others = {}, []
+    for req in p.get("requires") or []:
+        key = norm(re.split(r"[<>=!~;\[ ]", req, maxsplit=1)[0])
+        if key in fam.by_package:
+            wanted[fam.by_package[key]] = req[len(re.split(r"[<>=!~;\[ ]", req, maxsplit=1)[0]):].strip()
+        else:
+            others.append(req)
+    if not (built or users or others):
+        return []
+    deep_on = sorted(reach(name, on) - set(built))
+    deep_by = sorted(reach(name, by) - set(users))
+    b = ['<h2 id="dependencies">Dependencies</h2>',
+         f"<p>What {esc(name)} is built on and what is built on it in {S['the_family']}, read from the repos' "
+         "<code>pyproject.toml</code> (or <code>setup.py</code>)."
+         + (f' <a href="index.html#map={esc(name)}&amp;view=deps">See it on the map →</a>' if S["universe"] else "") + "</p>"]
+    if built or users:
+        limit = 30
+        cols = [[(d, f"c-{d}.html", "repo") for d in built[:limit]], [(name, None, "me")],
+                [(u, f"c-{u}.html", "repo") for u in users[:limit]]]
+        edges = [((0, i), (1, 0)) for i in range(len(cols[0]))] + [((1, 0), (2, i)) for i in range(len(cols[2]))]
+        b.append(diagram(cols, edges, ["built on", "", "used by"]))
+        if len(built) > limit or len(users) > limit:
+            b.append(f'<p class="meta">The diagram shows {limit} of each; all of them are below.</p>')
+    rows = []
+
+    def more(items, what):
+        if not items:
+            return ""
+        return (f'<details><summary>{len(items)} {what}</summary>{links(items)}</details>')
+
+    if built:
+        rows.append(("Built on", "<br>".join(
+            f'<a href="c-{esc(d)}.html">{esc(d)}</a>' + (f" <code>{esc(wanted[d])}</code>" if wanted.get(d) else "")
+            for d in built)))
+    if deep_on:
+        rows.append(("… and through them", more(deep_on, "more it needs, through what it is built on")))
+    if users:
+        rows.append(("Used by", more(users, "repos built on it") if len(users) > 12 else links(users)))
+    if deep_by:
+        rows.append(("… and through them", more(deep_by, "more repos built on it through others – a change here can reach them")))
+    if others:
+        rows.append(("Outside " + S["the_family"], ", ".join(f"<code>{esc(x)}</code>" for x in others)))
+    b.append("<table>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows) + "</table>")
+    return b
 
 
 def data_cell(fam, m, repo=None, side=None):

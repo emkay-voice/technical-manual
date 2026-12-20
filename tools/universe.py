@@ -895,6 +895,7 @@ JS = r"""<script>
     d.channels.forEach(function (c) { var op = document.createElement("option"); op.value = c;
       op.textContent = "As OVOS " + c + " installs it (" + N.filter(function (n) { return n.c && n.c[c]; }).length + ")"; cs.appendChild(op); });
     size(); fit();
+    if (/view=deps/.test(location.hash)) sec.querySelector('[data-mode="deps"]').click();
     var m = /map=([^&]+)/.exec(location.hash), want = m ? decodeURIComponent(m[1]) : null;
     if (want) N.forEach(function (n, i) { if (n.n === want) { centre(i); show(i); } });
     var say = /say=([^&]+)/.exec(location.hash);
