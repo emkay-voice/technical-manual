@@ -128,15 +128,19 @@ def make(fam, kind_of, panel):
             owners.append(owner)
         p = r["pyproject"] or {}
         about = (p.get("summary") or r.get("about") or "").strip()
-        nodes.append({"n": n, "k": kind, "f": FAM["Core services"] if n in hubs else FAM[family_of(r, kind)],
-                      "o": owners.index(owner), "h": 1 if n in hubs else 0, "d": about[:160],
-                      "b": len(degree[idx[n]])})
+        node = {"n": n, "k": kind, "f": FAM["Core services"] if n in hubs else FAM[family_of(r, kind)],
+                "o": owners.index(owner), "h": 1 if n in hubs else 0, "d": about[:160], "b": len(degree[idx[n]]),
+                "v": p.get("version") or ""}
+        chans = fam.channels_of(r) if getattr(fam, "channels", None) else {}
+        if chans:
+            node["c"] = chans
+        nodes.append(node)
     edges = [[a, b, "b", n] for (a, b), n in sorted(pairs.items())]
     edges += [[a, b, "r", 1] for a, b in runs]
     edges += [[a, b, "u", 1] for a, b in sorted(set(uses)) if (min(a, b), max(a, b)) not in pairs]
     layout(nodes, edges)
     return {"families": [{"name": f, "color": c} for f, c in FAMILIES], "owners": owners,
-            "nodes": nodes, "edges": edges}
+            "channels": list(getattr(fam, "channels", None) or {}), "nodes": nodes, "edges": edges}
 
 
 def layout(nodes, edges, steps=700):
@@ -258,12 +262,12 @@ JS = r"""<script>
   var stage = sec.querySelector(".u-stage"), cv = stage.querySelector("canvas"), ctx = cv.getContext("2d");
   var tip = stage.querySelector(".u-tip"), info = stage.querySelector(".u-info"), hint = stage.querySelector(".u-hint");
   var D, N, E, adj = [], fams, W = 0, H = 0, dpr = 1;
-  var view = {s: 1, x: 0, y: 0}, off = {}, owner = "", types = {b: true, r: true, u: false};
+  var view = {s: 1, x: 0, y: 0}, off = {}, owner = "", chan = "", types = {b: true, r: true, u: false};
   var hover = -1, sel = -1, active = false;
 
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
     return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); }
-  function shown(i) { var n = N[i]; return !off[n.f] && (owner === "" || String(n.o) === owner); }
+  function shown(i) { var n = N[i]; return !off[n.f] && (owner === "" || String(n.o) === owner) && (chan === "" || !!(n.c && n.c[chan])); }
   function edgeOn(e) { return types[e[2]] && shown(e[0]) && shown(e[1]); }
   function rad(n) { return (n.h ? 7 : 3.4) + Math.min(9, Math.sqrt(n.b) * (n.h ? 0.8 : 0.6)); }
   function sx(n) { return n.x * view.s + view.x; }
@@ -365,8 +369,10 @@ JS = r"""<script>
     if (i < 0) { info.hidden = true; history.replaceState(null, "", location.pathname + location.search); redraw(); return; }
     var n = N[i], p = partners(i), h = [];
     h.push('<button class="u-close" aria-label="Close">×</button><h3><a data-p="' + esc(n.n) + '">' + esc(n.n) + "</a></h3>");
-    h.push('<div class="meta">' + esc(n.k) + " · " + esc(D.owners[n.o]) + "</div>");
+    h.push('<div class="meta">' + esc(n.k) + " · " + esc(D.owners[n.o]) + (n.v ? " · " + esc(n.v) : "") + "</div>");
     if (n.d) h.push("<p>" + esc(n.d) + "</p>");
+    if (D.channels.length) h.push("<h4>OVOS channels</h4>" + D.channels.map(function (c) {
+      return n.c && n.c[c] ? esc(c) + " <code>" + esc(n.c[c]) + "</code>" : '<span class="meta">not in ' + esc(c) + "</span>"; }).join("<br>"));
     if (p.r.length) h.push("<h4>Runs in</h4>" + list(p.r));
     if (p.b.length) h.push("<h4>Talks over the bus with " + p.b.length + "</h4>" + list(p.b));
     if (p.hosted.length) h.push("<h4>Runs " + p.hosted.length + " plugins and skills</h4>" + list(p.hosted, 24));
@@ -424,7 +430,7 @@ JS = r"""<script>
     if (i >= 0) {
       var n = N[i];
       tip.innerHTML = "<b>" + esc(n.n) + "</b><br>" + esc(n.k) + " · " + esc(D.owners[n.o]) +
-        (n.d ? "<br>" + esc(n.d) : "") + (n.b ? "<br><span class=\"meta\">talks over the bus with " + n.b + "</span>" : "");
+        (n.d ? "<br>" + esc(n.d) : "") + (chan && n.c && n.c[chan] ? "<br>" + esc(chan) + ": <code>" + esc(n.c[chan]) + "</code>" : "") + (n.b ? "<br><span class=\"meta\">talks over the bus with " + n.b + "</span>" : "");
       tip.hidden = false;
       tip.style.left = Math.min(p[0] + 14, W - 310) + "px"; tip.style.top = Math.min(p[1] + 14, H - 90) + "px";
     } else tip.hidden = true;
@@ -472,6 +478,8 @@ JS = r"""<script>
     off = {}; sec.querySelectorAll(".u-fam[data-f]").forEach(function (o) { o.setAttribute("aria-pressed", "true"); }); fit(); redraw();
   });
   sec.querySelector("#u-owner").addEventListener("change", function (ev) { owner = ev.target.value; fit(); redraw(); });
+  sec.querySelector("#u-chan").addEventListener("change", function (ev) {
+    chan = ev.target.value; if (sel >= 0 && !shown(sel)) show(-1); fit(); redraw(); });
   sec.querySelectorAll("[data-e]").forEach(function (c) {
     c.addEventListener("change", function () { types[c.dataset.e] = c.checked; redraw(); });
   });
@@ -486,7 +494,7 @@ JS = r"""<script>
     var q = ev.target.value.trim().toLowerCase(), i = -1;
     N.forEach(function (n, k) { if (i < 0 && n.n.toLowerCase() === q) i = k; });
     if (i < 0) N.forEach(function (n, k) { if (i < 0 && n.n.toLowerCase().indexOf(q) >= 0) i = k; });
-    if (i >= 0) { off[N[i].f] = false; owner = ""; sec.querySelector("#u-owner").value = ""; centre(i); show(i); }
+    if (i >= 0) { off[N[i].f] = false; owner = ""; chan = ""; sec.querySelector("#u-owner").value = ""; sec.querySelector("#u-chan").value = ""; centre(i); show(i); }
   });
 
   fetch("universe.json").then(function (r) { return r.json(); }).then(function (d) {
@@ -496,6 +504,10 @@ JS = r"""<script>
     dl.innerHTML = N.map(function (n) { return '<option value="' + esc(n.n) + '">'; }).join("");
     var os = sec.querySelector("#u-owner");
     d.owners.forEach(function (o, i) { var op = document.createElement("option"); op.value = i; op.textContent = o; os.appendChild(op); });
+    var cs = sec.querySelector("#u-chan");
+    if (!d.channels.length) cs.hidden = true;
+    d.channels.forEach(function (c) { var op = document.createElement("option"); op.value = c;
+      op.textContent = "As OVOS " + c + " installs it (" + N.filter(function (n) { return n.c && n.c[c]; }).length + ")"; cs.appendChild(op); });
     size(); fit();
     var m = /map=([^&]+)/.exec(location.hash), want = m ? decodeURIComponent(m[1]) : null;
     if (want) N.forEach(function (n, i) { if (n.n === want) { centre(i); show(i); } });
@@ -514,6 +526,7 @@ def html(data):
             '<input type="search" id="u-find" list="u-names" placeholder="Find a repo …" aria-label="Find a repo">'
             '<datalist id="u-names"></datalist>'
             '<select id="u-owner" aria-label="Owner"><option value="">Every owner</option></select>'
+            '<select id="u-chan" aria-label="OVOS channel"><option value="">Every repo, any version</option></select>'
             '<label><input type="checkbox" data-e="b" checked> bus messages</label>'
             '<label><input type="checkbox" data-e="r" checked> runs in</label>'
             '<label><input type="checkbox" data-e="u"> built on</label>'

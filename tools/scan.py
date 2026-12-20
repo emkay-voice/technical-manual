@@ -34,6 +34,8 @@ import yaml
 
 try:
     import ovos_spec_tools as ost   # optional: language tags, ovos-spec-lint and expand() for locale/
+    import logging
+    logging.getLogger("ovos_spec_tools").setLevel(logging.ERROR)   # its notes on each template, not ours
 except ImportError:
     ost = None
 
@@ -1133,6 +1135,32 @@ def localize_repos():
             for x in data if isinstance(x, dict) and x.get("repo") and x.get("id")}
 
 
+def channels():
+    """OpenVoiceOS' release channels (sources.yaml: channels): {channel: {package (normalised): its version
+    range}} from each channel's constraints file – what an install on that channel gets."""
+    conf = SOURCES.get("channels")
+    if not conf:
+        return {}
+    import urllib.request
+    out = {}
+    for name in conf.get("names") or ["stable", "testing", "alpha"]:
+        url = conf["url"].format(channel=name)
+        try:
+            with urllib.request.urlopen(url, timeout=30) as f:
+                text = f.read().decode("utf-8", "replace")
+        except OSError as e:
+            print(f"the {name} channel's constraints can't be read: {e}", file=sys.stderr)
+            continue
+        pins = {}
+        for line in text.splitlines():
+            line = line.split("#", 1)[0].strip()
+            m = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?\s*(.*)", line)
+            if m:
+                pins[re.sub(r"[-_.]+", "-", m.group(1).lower())] = m.group(3).strip() or "any version"
+        out[name] = {"url": url, "pins": pins}
+    return out
+
+
 def spec_topics(base):
     """ovos-spec-tools' topics and legacy names (tools/spectools.py), from the installed package when there is
     one, otherwise from a clone of OpenVoiceOS/ovos-spec-tools. Sets SPEC_NAMES."""
@@ -1200,6 +1228,9 @@ def main():
         catalog["spec"] = pages
     if st:
         catalog["spectools"] = st
+    chans = channels()
+    if chans:
+        catalog["channels"] = chans
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(catalog, f, ensure_ascii=False, indent=1, default=list)
     n_msgs = len({m for r in repos for m in list(r["emits"]) + list(r["listens"])})

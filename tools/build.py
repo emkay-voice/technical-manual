@@ -644,8 +644,17 @@ class Family:
             info = self.spec_of(m)
             if info and info.get("about"):
                 self.msgs[m]["doc"].setdefault(("ovos-spec-tools", "emits"), {"about": info["about"]})
+        # OpenVoiceOS' release channels (stable, testing, alpha): the version range each installs
+        self.channels = catalog.get("channels") or {}
         # names with {…} in the code: let concrete names count for them, and the other way round
         self.patterns = [(pattern(m), m) for m in list(self.msgs) if pattern(m)]
+
+    def channels_of(self, r):
+        """{channel: version range} for the channels that install this repo's package."""
+        pkg = (r["pyproject"] or {}).get("package")
+        if not pkg:
+            return {}
+        return {c: info["pins"][norm(pkg)] for c, info in self.channels.items() if norm(pkg) in info["pins"]}
 
     def counterpart(self, m):
         """The other name ovos-bus-client gives a message: "speak" <-> "ovos.utterance.speak",
@@ -892,6 +901,13 @@ def component_page(fam, r):
     if p.get("package"):
         rows.append(("Package", f'<a href="https://pypi.org/project/{esc(p["package"])}/"><code>{esc(p["package"])}</code></a>'
                                 f'{" " + esc(p["version"]) if p.get("version") else ""}'))
+    if fam.channels:
+        chans = fam.channels_of(r)
+        rows.append(("OVOS channels", " · ".join(
+            f'<a href="{esc(fam.channels[c]["url"])}">{esc(c)}</a> <code>{esc(chans[c])}</code>' if c in chans
+            else f'<span class="meta">not in {esc(c)}</span>' for c in fam.channels)
+            + ('<br><span class="meta">What an OpenVoiceOS install on each channel gets (its constraints file); '
+               "the version above is the repo's own, today.</span>" if chans else "")))
     for group, eps in sorted((p.get("entry_points") or {}).items()):
         rows.append(("Entry point", f"<code>{esc(group)}</code>: " + ", ".join(
             f"<code>{esc(k)}</code> → <code>{esc(v)}</code>" for k, v in sorted(eps.items())) if eps else f"<code>{esc(group)}</code>"))
@@ -1051,35 +1067,59 @@ def langs_cell(r):
     return f'<a href="{esc(url)}" title="translated on OVOS Localize">{n or "Localize"}</a>' if url else str(n)
 
 
-def component_row(r, kind=False):
+def component_row(r, kind=False, chans=None):
     p = r["pyproject"] or {}
     icon = (f'<img src="images/repos/{esc(r["name"])}{Path(r["icon"]).suffix}" width="40" alt="">'
             if r.get("icon") else "")
     summary = p.get("summary") or r.get("about") or ""
     n_msgs = len(set(r["emits"]) | set(r["listens"]))
     k = f'<td><span class="kind">{esc(p.get("kind") or "app / tool")}</span></td>' if kind else ""
-    tr = f'<tr data-k="{slug(p.get("kind") or "app / tool")}">' if kind else "<tr>"
+    cs = "".join(f' data-c-{esc(c)}="{esc(v)}"' for c, v in (chans or {}).items())
+    tr = f'<tr data-k="{slug(p.get("kind") or "app / tool")}"{cs}>' if kind else "<tr>"
+    ch = '<td class="ch"></td>' if chans is not None else ""
     return (f'{tr}<td>{icon}</td><td><a href="c-{esc(r["name"])}.html">{esc(r["name"])}</a>'
             f'<br><span class="meta">{esc(summary)}</span></td>{k}<td>{esc(p.get("version") or "")}</td>'
-            f'<td>{n_msgs or ""}</td><td>{langs_cell(r)}</td></tr>')
+            f'{ch}<td>{n_msgs or ""}</td><td>{langs_cell(r)}</td></tr>')
 
 
 #: the components page grouped by owner: the kind chips show one kind at a time (#kind=… in the address)
 KIND_JS = """<script>
 (function () {
-  var k = "";
+  var want = {kind: "", channel: ""};
+  function read() {
+    var h = location.hash.slice(1);
+    if (h && !/^(kind|channel)=/.test(h)) return false;      // a jump to an owner keeps the filter
+    want = {kind: "", channel: ""};
+    h.split("&").forEach(function (p) { var kv = p.split("="); if (kv[0] in want) want[kv[0]] = decodeURIComponent(kv[1] || ""); });
+    return true;
+  }
+  function href(k, v) {
+    var w = {kind: want.kind, channel: want.channel}; w[k] = v;
+    var parts = [];
+    if (w.kind) parts.push("kind=" + encodeURIComponent(w.kind));
+    if (w.channel) parts.push("channel=" + encodeURIComponent(w.channel));
+    return "#" + (parts.join("&") || "kind=");
+  }
   function show() {
-    var h = location.hash;
-    if (h && h.indexOf("#kind=") !== 0) return;          // a jump to an owner keeps the filter
-    k = decodeURIComponent(h.slice(6));
-    document.querySelectorAll("tr[data-k]").forEach(function (tr) { tr.hidden = !!k && tr.dataset.k !== k; });
+    if (!read()) return;
+    var k = want.kind, c = want.channel;
+    document.querySelectorAll("tr[data-k]").forEach(function (tr) {
+      var range = c ? tr.getAttribute("data-c-" + c) : null;
+      tr.hidden = (!!k && tr.dataset.k !== k) || (!!c && range === null);
+      var cell = tr.querySelector("td.ch");
+      if (cell) cell.textContent = range || "";
+    });
+    document.querySelectorAll("th.ch, td.ch").forEach(function (x) { x.style.display = c ? "" : "none"; });
     document.querySelectorAll("section.owner").forEach(function (s) {
-      var any = !k || !!s.querySelector('tr[data-k="' + k + '"]');
+      var any = !!s.querySelector("tr[data-k]:not([hidden])");
       s.hidden = !any;
       var a = document.querySelector('p.owners a[href="#' + s.id + '"]');
       if (a) a.hidden = !any;
     });
-    document.querySelectorAll("p.kinds a").forEach(function (a) { a.classList.toggle("on", a.dataset.k === k); });
+    document.querySelectorAll("p.kinds a[data-k]").forEach(function (a) {
+      a.classList.toggle("on", a.dataset.k === k); a.setAttribute("href", href("kind", a.dataset.k)); });
+    document.querySelectorAll("p.kinds a[data-c]").forEach(function (a) {
+      a.classList.toggle("on", a.dataset.c === c); a.setAttribute("href", href("channel", a.dataset.c)); });
   }
   window.addEventListener("hashchange", show);
   show();
@@ -1109,6 +1149,10 @@ def components_page(fam):
              '<p class="kinds">Show: <a href="#kind=" data-k="">all</a>'
              + "".join(f'<a href="#kind={slug(k)}" data-k="{slug(k)}">{esc(k)} ({count[k]})</a>' for k in kinds)
              + "</p>",
+             ('<p class="kinds chans">Channel: <a href="#channel=" data-c="">every repo</a>'
+              + "".join(f'<a href="#channel={esc(c)}" data-c="{esc(c)}" title="What an OpenVoiceOS install on the {esc(c)} '
+                        f'channel gets">{esc(c)} ({sum(1 for r in fam.repos.values() if c in fam.channels_of(r))})</a>'
+                        for c in fam.channels) + "</p>") if fam.channels else "",
              '<p class="owners">' + " · ".join(f'<a href="#{slug(o)}">{esc(S["owners"].get(o) or o)} ({len(groups[o])})</a>'
                                 for o in owners) + "</p>"]
         for o in owners:
@@ -1116,8 +1160,9 @@ def components_page(fam):
                                                   kind_of(r), r["name"].lower()))
             b.append(f'<section class="owner" id="{slug(o)}"><h2>{esc(S["owners"].get(o) or o)}</h2>'
                      f'<p class="meta"><a href="{GH}{esc(o)}">github.com/{esc(o)}</a></p>'
-                     '<table><tr><th></th><th>Repo</th><th>Kind</th><th>Version</th><th>Messages</th>'
-                     f'<th>Languages</th></tr>{"".join(component_row(r, True) for r in rs)}</table></section>')
+                     '<table><tr><th></th><th>Repo</th><th>Kind</th><th>Version</th>'
+                     + ('<th class="ch">In the channel</th>' if fam.channels else "") + '<th>Messages</th>'
+                     f'<th>Languages</th></tr>{"".join(component_row(r, True, fam.channels_of(r) if fam.channels else None) for r in rs)}</table></section>')
         b.append(KIND_JS)
         return "\n".join(b)
     groups = defaultdict(list)
