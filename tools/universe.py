@@ -139,15 +139,22 @@ def make(fam, kind_of, panel):
             "nodes": nodes, "edges": edges}
 
 
-def layout(nodes, edges, steps=500):
-    """Force layout (Fruchterman–Reingold), each family pulled towards its own place on a circle and the hubs
-    towards the middle, so each service sits in its own cloud. Writes x, y (0…1000) into the nodes."""
+def layout(nodes, edges, steps=700):
+    """A force layout in the manner of ForceAtlas2: points push each other away in proportion to how
+    linked they are (so the services spread their clouds), lines pull logarithmically, and each family
+    is drawn towards its own side of a circle – a service towards the families of the plugins that run in
+    it. Repos with no lines at all go on a ring outside. Writes x, y (0…1000) into the nodes."""
     import numpy as np
     n = len(nodes)
     if not n:
         return
     rng = np.random.default_rng(7)
     fams = np.array([x["f"] for x in nodes])
+    deg = np.zeros(n)
+    for a, b, *_ in edges:
+        deg[a] += 1
+        deg[b] += 1
+    linked = deg > 0
     k = len(FAMILIES) - 1
     angle = (fams - 1) * 2 * math.pi / k
     centre = np.stack([np.cos(angle), np.sin(angle)], 1)
@@ -160,30 +167,42 @@ def layout(nodes, edges, steps=500):
             hosted[b] += centre[a]
             count[b] += 1
     has = (fams == 0) & (count > 0)
-    centre[has] = hosted[has] / count[has][:, None] * 0.55
-    pos = centre * np.where(fams == 0, 0.25, 1.0)[:, None] + rng.normal(0, 0.15, (n, 2))
-    e = np.array([(a, b) for a, b, *_ in edges], dtype=int).reshape(-1, 2)
-    strength = {"b": 0.5, "r": 2.0, "u": 0.25}
-    w = np.array([strength[t] * (1 + math.log1p(c) / 3 if t == "b" else 1) for _, _, t, c in edges]) \
-        if edges else np.zeros(0)
-    kk = 1.4 / math.sqrt(n)               # the ideal distance between two points
-    pull = np.where(fams == 0, 0.6, 0.35)
-    temp = 0.12
-    for step in range(steps):
-        d = pos[:, None, :] - pos[None, :, :]
-        dist2 = (d ** 2).sum(-1) + 1e-6
-        np.fill_diagonal(dist2, np.inf)
-        move = (d * (kk * kk / dist2)[..., None]).sum(1)
-        if len(e):
-            delta = pos[e[:, 1]] - pos[e[:, 0]]
+    centre[has] = hosted[has] / count[has][:, None] * 0.7
+    pos = centre + rng.normal(0, 0.1, (n, 2))
+    idx = np.where(linked)[0]
+    if len(idx):
+        remap = -np.ones(n, int)
+        remap[idx] = np.arange(len(idx))
+        p = pos[idx]
+        e = np.array([(remap[a], remap[b]) for a, b, *_ in edges], int)
+        strength = {"b": 1.0, "r": 3.0, "u": 0.4}
+        w = np.array([strength[t] * (1 + math.log1p(c) / 2 if t == "b" else 1) for _, _, t, c in edges])
+        mass = deg[idx] + 1
+        goal = centre[idx] * 0.8
+        temp = 0.08
+        for _ in range(steps):
+            d = p[:, None, :] - p[None, :, :]
+            dist2 = (d ** 2).sum(-1) + 1e-4
+            np.fill_diagonal(dist2, np.inf)
+            move = (d * (mass[:, None] * mass[None, :] * 0.0024 / dist2)[..., None]).sum(1) / mass[:, None]
+            delta = p[e[:, 1]] - p[e[:, 0]]
             dl = np.sqrt((delta ** 2).sum(1)) + 1e-9
-            f = (delta * (dl / kk * w)[:, None])
-            np.add.at(move, e[:, 0], f)
-            np.add.at(move, e[:, 1], -f)
-        move += (centre * 1.3 - pos) * pull[:, None] * 2.2
-        length = np.sqrt((move ** 2).sum(1)) + 1e-9
-        pos += move / length[:, None] * np.minimum(length, temp)[:, None]
-        temp = max(0.004, temp * 0.993)
+            f = delta / dl[:, None] * (np.log1p(dl * 20) * w)[:, None] * 0.05
+            pull = np.zeros_like(p)
+            np.add.at(pull, e[:, 0], f)
+            np.add.at(pull, e[:, 1], -f)
+            move += pull / mass[:, None] * 3
+            move += (goal - p) * 0.2
+            length = np.sqrt((move ** 2).sum(1)) + 1e-9
+            p += move / length[:, None] * np.minimum(length, temp)[:, None]
+            temp = max(0.002, temp * 0.994)
+        pos[idx] = p
+    # the repos with no lines: a ring outside, family by family
+    reach = np.sqrt((pos[idx] ** 2).sum(1)).max() if len(idx) else 1.0
+    rest = sorted(np.where(~linked)[0], key=lambda i: (fams[i], nodes[i]["n"].lower()))
+    for j, i in enumerate(rest):
+        a = -math.pi / 2 + 2 * math.pi * j / max(1, len(rest))
+        pos[i] = [reach * 1.18 * math.cos(a), reach * 1.18 * math.sin(a)]
     lo, hi = pos.min(0), pos.max(0)
     span = max(hi - lo) or 1
     pos = (pos - lo) / span * 1000
@@ -510,4 +529,5 @@ def html(data):
             f'<p class="meta">{len(data["nodes"])} repos, {n_bus} pairs that talk over the bus. The services are the '
             'ringed points; each plugin sits by the one it runs in. Drag to move, scroll or pinch to zoom, click a repo '
             'to see who it talks to. Click a family to hide it, double-click to see only it. '
+            'The ring outside: repos that neither talk over the bus nor run in a service. '
             'The same as a list: <a href="components.html">Components</a>.</p></section>' + JS)
