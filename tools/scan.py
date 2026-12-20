@@ -876,6 +876,8 @@ def lang_tag(d):
 
 #: how much of each English intent's templates the atlas keeps, for its simulation to compare a sentence with
 TEMPLATE_CHARS = 12000
+#: … and of each intent's templates in every other language, for following a sentence in that language
+LANG_TEMPLATE_CHARS = 5000
 
 
 def samples(f):
@@ -922,6 +924,7 @@ def lint(path, loc):
 def locale(path):
     langs, intents, vocs, dialogs = set(), {}, set(), set()
     examples, counts, templates, findings = [], {}, {}, {"errors": [], "warnings": []}
+    by_lang = {}
     for loc in files_named(path, "locale"):
         if not os.path.isdir(loc):
             continue
@@ -939,13 +942,17 @@ def locale(path):
                 base, ext = os.path.splitext(os.path.basename(f))
                 if ext == ".intent":
                     intents.setdefault(base, set()).add(code)
+                    # the templates themselves, for the atlas' simulation to compare a sentence with
+                    lines = [x.strip()[:200] for x in (read(f) or "").splitlines()]
+                    lines = [x for x in lines if x and not x.startswith("#")]
                     if code == "en-US":
                         n = samples(f)
                         if n is not None:
                             counts[base] = counts.get(base, 0) + n
-                        # the templates themselves, for the atlas' simulation to compare a sentence with
-                        lines = [x.strip()[:200] for x in (read(f) or "").splitlines()]
-                        templates[base] = templates.get(base, []) + [x for x in lines if x and not x.startswith("#")]
+                        templates[base] = templates.get(base, []) + lines
+                    else:
+                        mine = by_lang.setdefault(code, {})
+                        mine[base] = mine.get(base, []) + lines
                 elif ext in (".voc", ".entity"):
                     vocs.add(base)
                 elif ext == ".dialog":
@@ -957,13 +964,17 @@ def locale(path):
                     except ValueError:
                         pass
     # at most TEMPLATE_CHARS of each intent's templates: a file that is longer gives an even spread of its lines
-    for base, lines in templates.items():
-        if sum(len(x) for x in lines) > TEMPLATE_CHARS:
-            keep = max(1, int(len(lines) * TEMPLATE_CHARS / sum(len(x) for x in lines)))
-            templates[base] = [lines[int(i * len(lines) / keep)] for i in range(keep)]
+    def spread(lines, budget):
+        if sum(len(x) for x in lines) <= budget:
+            return lines
+        keep = max(1, int(len(lines) * budget / sum(len(x) for x in lines)))
+        return [lines[int(i * len(lines) / keep)] for i in range(keep)]
+    templates = {base: spread(lines, TEMPLATE_CHARS) for base, lines in templates.items()}
+    by_lang = {code: {base: spread(lines, LANG_TEMPLATE_CHARS) for base, lines in sorted(ints.items()) if lines}
+               for code, ints in sorted(by_lang.items())}
     return {"languages": sorted(langs), "intent_files": {k: sorted(v) for k, v in sorted(intents.items())},
             "vocs": len(vocs), "dialogs": len(dialogs), "examples": examples, "samples": counts,
-            "templates": templates,
+            "templates": templates, "templates_lang": by_lang,
             "lint": findings if ost is not None else None}
 
 

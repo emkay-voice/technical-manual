@@ -242,6 +242,58 @@ EXAMPLES = ["what time is it", "what's the weather like tomorrow", "who is alber
             "stop", "make me a sandwich"]
 
 
+#: language names for the picker (the rest are shown by their code)
+LANG_NAMES = {"en-US": "English", "da-DK": "Dansk", "de-DE": "Deutsch", "sv-SE": "Svenska", "sv-FI": "Svenska (Suomi)",
+              "nb-NO": "Norsk bokmål", "nn-NO": "Nynorsk", "fi-FI": "Suomi", "is-IS": "Íslenska", "fo-FO": "Føroyskt",
+              "nl-NL": "Nederlands", "fr-FR": "Français", "es-ES": "Español", "es-CO": "Español (Colombia)",
+              "es-MX": "Español (México)", "it-IT": "Italiano", "pt-PT": "Português", "pt-BR": "Português (Brasil)",
+              "pl-PL": "Polski", "cs-CZ": "Čeština", "ca-ES": "Català", "gl-ES": "Galego", "eu-ES": "Euskara",
+              "hu-HU": "Magyar", "ru-RU": "Русский", "uk-UA": "Українська", "tr-TR": "Türkçe", "fa-IR": "فارسی",
+              "ar-SA": "العربية", "he-IL": "עברית", "ja-JP": "日本語", "zh-CN": "中文", "ko-KR": "한국어",
+              "oc-FR": "Occitan", "kab": "Taqbaylit", "an": "Aragonés", "ro-RO": "Română", "el-GR": "Ελληνικά"}
+
+#: words a question starts with – common query takes questions. No skill's data says this, so it is a small
+#: table; in a language not in it, a sentence that ends in "?" is a question.
+QUESTION_WORDS = {
+    "en": "who what when where why how which is are does do did can",
+    "da": "hvem hvad hvornår hvor hvorfor hvordan hvilken hvilket hvilke er kan gør har vil",
+    "sv": "vem vad när var varför hur vilken vilket vilka är kan gör har",
+    "nb": "hvem hva når hvor hvorfor hvordan hvilken hvilket hvilke er kan gjør har",
+    "nn": "kven kva når kvar kvifor korleis er kan",
+    "de": "wer was wann wo warum wie welche welcher welches ist sind kann können hat gibt",
+    "nl": "wie wat wanneer waar waarom hoe welke welk is zijn kan heeft",
+    "fr": "qui que quoi quand où pourquoi comment quel quelle quels quelles est",
+    "es": "quién quien qué que cuándo dónde por cómo cuál cuáles es son",
+    "ca": "qui què quan on per com quin quina és",
+    "gl": "quen que cando onde por como cal é",
+    "eu": "nor zer noiz non zergatik nola zein",
+    "it": "chi che cosa quando dove perché come quale quali è",
+    "pt": "quem que quando onde por como qual quais é",
+    "pl": "kto co kiedy gdzie dlaczego jak który która które czy",
+    "cs": "kdo co kdy kde proč jak který která je",
+    "fi": "kuka mikä mitä milloin missä miksi miten kuinka onko",
+    "hu": "ki mi mikor hol miért hogyan melyik",
+}
+
+#: what follows "play" in a sentence the OCP plugin takes, for the stop and play checks
+SPECIAL = {"stop": ("ovos-core", ("stop", "global_stop")), "ocp": ("ovos-ocp-pipeline-plugin", ("play", "play_favorites"))}
+
+
+def light_words(per_intent, top=30, share=0.2):
+    """The words that turn up in many intents of a language ("the", "er", "mig"): they say little about which
+    skill is meant, so the word match weighs them less. Counted from the templates, not from a list."""
+    seen = {}
+    for lines in per_intent:
+        words = set()
+        for x in lines:
+            x = re.sub(r"\{[^}]*\}|<[^>]*>", " ", x.lower())
+            words |= set(w for w in re.split(r"[^\w']+", re.sub(r"[()\[\]|]", " ", x)) if w)
+        for w in words:
+            seen[w] = seen.get(w, 0) + 1
+    n = max(1, len(per_intent))
+    return [w for w, c in sorted(seen.items(), key=lambda x: -x[1])[:top] if c / n >= share]
+
+
 def simulation(fam, data, link):
     """What the front page needs to follow a sentence through OpenVoiceOS (sim.json): the listener, the
     core, the audio service and the bus; the plugins ovos-config's mycroft.conf picks (wake word, VAD,
@@ -290,14 +342,41 @@ def simulation(fam, data, link):
     for ch, info in (getattr(fam, "channels", None) or {}).items():
         if info.get("pipeline"):
             pipelines[ch] = info["pipeline"]
-    skills = []
+    skills, per_lang = [], {}
     for n, r in sorted(fam.repos.items()):
-        templates = (r.get("locale") or {}).get("templates") or {}
+        loc = r.get("locale") or {}
         # the *-example skills are templates for newcomers, not something anyone has installed
-        if templates and (r["pyproject"] or {}).get("kind") == "skill" and not n.endswith("-example"):
-            owner, repo = r["full"].split("/")
-            skills.append([idx[n], f"{repo.lower()}.{owner.lower()}", templates])
-    return {
+        if (r["pyproject"] or {}).get("kind") != "skill" or n.endswith("-example"):
+            continue
+        owner, repo = r["full"].split("/")
+        sid = f"{repo.lower()}.{owner.lower()}"
+        if loc.get("templates"):
+            skills.append([idx[n], sid, loc["templates"]])
+        for code, ints in (loc.get("templates_lang") or {}).items():
+            if ints:
+                per_lang.setdefault(code, []).append([idx[n], sid, ints])
+    english = sum(len(s[2]) for s in skills) or 1
+
+    def special(code):
+        out = {}
+        for what, (name, intents) in SPECIAL.items():
+            r = fam.repos.get(name) or {}
+            loc = r.get("locale") or {}
+            src = loc.get("templates") if code == "en-US" else (loc.get("templates_lang") or {}).get(code)
+            out[what] = [x for i in intents for x in (src or {}).get(i, [])]
+        q = QUESTION_WORDS.get(code.split("-")[0].lower())
+        out["q"] = q.split() if q else []
+        return out
+
+    langs, files = [], {}
+    for code, sk in sorted(per_lang.items()):
+        n = sum(len(s[2]) for s in sk)
+        cover = round(n / english, 2)
+        langs.append({"code": code, "name": LANG_NAMES.get(code, code), "intents": n, "skills": len(sk), "cover": cover})
+        files[code] = {"skills": sk, "light": light_words([v for s in sk for v in s[2].values()]), **special(code)}
+    langs.sort(key=lambda x: -x["cover"])
+    en = {"code": "en-US", "name": "English", "intents": english, "skills": len(skills), "cover": 1.0}
+    base = {
         "listener": core("OpenVoiceOS/ovos-dinkum-listener"), "core": core("OpenVoiceOS/ovos-core"),
         "audio": core("OpenVoiceOS/ovos-audio"), "bus": core("OpenVoiceOS/ovos-messagebus"),
         "ww": [ww, find(ww_mod), ww_mod], "vad": [find(vad_mod), vad_mod],
@@ -308,7 +387,12 @@ def simulation(fam, data, link):
         "stages": {s: find(s) for s in sorted({s for p in pipelines.values() for s in p})},
         "msgs": {k: [m, link(m)] for k, m in SIM_MSGS.items()},
         "skills": skills,
+        "light": light_words([v for s in skills for v in s[2].values()]),
+        **special("en-US"),
     }
+    # the languages worth picking: a fifth of the English intents or more; each its own file, fetched when picked
+    base["langs"] = [en] + [l for l in langs if l["cover"] >= 0.2]
+    return base, {l["code"]: files[l["code"]] for l in base["langs"][1:]}
 
 
 def chips(data):
@@ -321,13 +405,21 @@ def chips(data):
                    for i, f in enumerate(data["families"]) if count[i])
 
 
-CSS = """
+CSS = """.u-sim .sidebyside { display:grid; grid-template-columns:1fr 1fr; gap:4px 14px; margin:10px 0; padding:8px 10px;
+  border:1px solid rgba(255,255,255,.14); border-radius:10px; font-size:13px; }
+.u-sim .sidebyside > .meta { grid-column:1 / -1; }
+.u-sim ol.cmp { margin:4px 0; padding-left:18px; } .u-sim ol.cmp li { margin:0; padding:0; border:0; cursor:default; }
+.u-sim ol.cmp li.hit { color:#3fb950; font-weight:600; }
+.u-sim .warnish { color:#ffb347; margin-top:4px; }
+#u-lang { max-width:220px; }
+
 .universe { margin:18px 0 26px; }
 .universe:fullscreen { background:var(--bg); padding:14px; overflow:auto; }
 .u-bar { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; margin:0 0 8px; font-size:14px; color:var(--soft); }
 .u-bar input[type=search], .u-bar select { background:var(--card); color:var(--ink); border:1px solid var(--line);
   border-radius:8px; padding:5px 9px; font:inherit; }
 .u-bar input[type=search] { min-width:220px; }
+.u-simbar select { background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:7px 9px; font:inherit; }
 .u-bar label { white-space:nowrap; cursor:pointer; }
 .u-bar button, .u-fam { background:var(--card); color:var(--soft); border:1px solid var(--line); border-radius:999px;
   padding:3px 11px; font:inherit; font-size:13px; cursor:pointer; }
@@ -643,8 +735,11 @@ JS = r"""<script>
   });
 
   // ---- follow a sentence: a simulation from the atlas' data (sim.json), not a running OVOS
-  var LIGHT = {the: 1, a: 1, an: 1, is: 1, it: 1, to: 1, of: 1, me: 1, my: 1, please: 1, "for": 1, "in": 1, on: 1,
+  var EN_LIGHT = {the: 1, a: 1, an: 1, is: 1, it: 1, to: 1, of: 1, me: 1, my: 1, please: 1, "for": 1, "in": 1, on: 1,
                "do": 1, you: 1, i: 1, can: 1, could: 1, would: 1, will: 1, hey: 1, mycroft: 1, tell: 1, now: 1};
+  var LIGHT = EN_LIGHT, LANG = "en-US", L = null, LANGS = {};   // the language picked, and its data (skills, light …)
+  function setLight(list) { LIGHT = {}; if (LANG === "en-US") Object.keys(EN_LIGHT).forEach(function (w) { LIGHT[w] = 1; });
+    (list || []).forEach(function (w) { LIGHT[w] = 1; }); }
   function words(s) { return String(s).toLowerCase().replace(/[^\p{L}\p{N}{}' ]+/gu, " ").split(/\s+/).filter(Boolean); }
   function weight(t) { return LIGHT[t] ? 0.15 : 1; }
   function likeness(u, sample) {
@@ -684,7 +779,7 @@ JS = r"""<script>
   }
   var UNFOLDED = {};
   function sentencesOf(s, intent) {
-    var key = s[1] + ":" + intent;
+    var key = LANG + ":" + s[1] + ":" + intent;
     if (!UNFOLDED[key]) {
       var out = [];
       s[2][intent].forEach(function (tpl) { if (out.length < 1500) out = out.concat(unfold(tpl)); });
@@ -694,7 +789,7 @@ JS = r"""<script>
   }
   function guesses(text) {
     var u = words(text), all = [];
-    simData.skills.forEach(function (s) {
+    L.skills.forEach(function (s) {
       Object.keys(s[2]).forEach(function (intent) {
         var best = 0, like = "";
         sentencesOf(s, intent).forEach(function (x) { var v = likeness(u, x); if (v > best) { best = v; like = x; } });
@@ -705,6 +800,32 @@ JS = r"""<script>
     return all.slice(0, 5);
   }
   function short(s) { return String(s).replace(/^ovos-/, "").replace(/-pipeline(-plugin)?/, ""); }
+  // like one of the stop pipeline's own sentences (ovos-core's stop intents), or begun the way the OCP plugin's
+  // play sentences begin ("play …", "spil …"): in the language picked
+  var SPECIALS = {};
+  function special(kind) {
+    var key = LANG + ":" + kind;
+    if (!SPECIALS[key]) {
+      var all = [];
+      (L[kind] || []).forEach(function (tpl) { if (all.length < 1500) all = all.concat(unfold(tpl)); });
+      SPECIALS[key] = all;
+    }
+    return SPECIALS[key];
+  }
+  function isStop(text) {
+    var u = words(text);
+    if (u.length > 5) return false;
+    return special("stop").some(function (x) { return likeness(u, x) >= 0.75; });
+  }
+  function isPlay(text) {
+    var first = words(text)[0];
+    return !!first && special("ocp").some(function (x) { var w = words(x); return w.length > 1 && w[0] === first && w[w.length - 1].charAt(0) === "{"; });
+  }
+  function isQuestion(text) {
+    if (/\?\s*$/.test(text)) return true;
+    var first = words(text)[0];
+    return !!first && (L.q || []).indexOf(first) >= 0;
+  }
   function plan(text, ch) {
     var d = simData, M = d.msgs, out = [], best = guesses(text), top = best[0];
     var pipe = d.pipelines[ch] || d.pipelines[""] || [];
@@ -731,12 +852,12 @@ JS = r"""<script>
     // confidence (0.95 / 0.8 / 0.5): padatious-high takes a sentence that is very like one of a skill's, -medium
     // a fairly like one, -low a bit like one; common query takes questions; fallback-low takes the rest
     var bar = {high: 0.85, medium: 0.55, low: 0.4};   // lower than padatious: a skill's adapt keywords aren't compared here
-    var question = /^(who|what|when|where|why|how|which|is|are|does|do|did|can)\b/i.test(text.trim());
+    var question = isQuestion(text);
     var tried = [], hit = null, kind = null;
     for (var k = 0; k < pipe.length; k++) {
       var s = pipe[k], lv = /-(high|medium|low)$/.exec(s);
-      if (/stop-pipeline-plugin-high$/.test(s) && /^(stop|cancel|never ?mind|be quiet|quiet|shut up)\b/i.test(text.trim())) { hit = s; kind = "stop"; break; }
-      if (/ocp-pipeline-plugin-high$/.test(s) && /^(play|put on|listen to)\b/i.test(text.trim())) { hit = s; kind = "ocp"; break; }
+      if (/stop-pipeline-plugin-high$/.test(s) && isStop(text)) { hit = s; kind = "stop"; break; }
+      if (/ocp-pipeline-plugin-high$/.test(s) && isPlay(text)) { hit = s; kind = "ocp"; break; }
       if (top && /padatious|adapt/.test(s) && lv && top.score >= bar[lv[1]]) { hit = s; kind = "intent"; break; }
       if (question && /common-query/.test(s)) { hit = s; kind = "query"; break; }
       if (/fallback-pipeline-plugin-low$/.test(s)) { hit = s; kind = "fallback"; break; }
@@ -789,12 +910,17 @@ JS = r"""<script>
       nodes: [d.audio, d.bus, d.listener], hops: [[d.audio, d.bus, "bus"], [d.bus, d.listener, "bus"]], msgs: [M.out_start, M.out_end]});
     step({title: "Handled", text: "ovos-core ends the sentence with the one end-marker every sentence gets.",
       nodes: [d.core, d.bus], hops: [[d.core, d.bus, "bus"]], msgs: [M.handled]});
-    return {steps: out, best: best, speaker: speaker};
+    return {steps: out, best: best, speaker: speaker, order: tried.concat(hit ? [hit] : []), hit: hit, kind: kind,
+            top: kind === "intent" ? top : null};
   }
   function simShow() {
     var box = stage.querySelector(".u-sim"), h = [];
     h.push('<button class="u-close" aria-label="Stop following">×</button><h3>Following “' + esc(S.text) + '”</h3>');
-    h.push('<div class="meta">A simulation from the atlas’ data, ' + (S.ch ? "OVOS " + esc(S.ch) : "ovos-config’s defaults") + "</div>");
+    var li = langInfo(LANG);
+    h.push('<div class="meta">A simulation from the atlas’ data, ' + (S.ch ? "OVOS " + esc(S.ch) : "ovos-config’s defaults") +
+           (LANG !== "en-US" ? ", in " + esc(li.name) : "") + "</div>");
+    if (li && li.cover < 0.6) h.push('<div class="meta warnish">' + esc(li.name) + " has " + Math.round(li.cover * 100) +
+      "% as many intents as English, so more sentences end with common query or the fallback – that says how far its translation has come.</div>");
     h.push('<div class="ctl"><button data-s="prev" aria-label="Back">◀</button><button data-s="play">' + (S.playing ? "❚❚ Pause" : "▶ Play") +
            '</button><button data-s="next" aria-label="Next">▶|</button></div><ol>');
     S.plan.steps.forEach(function (st, k) {
@@ -803,6 +929,19 @@ JS = r"""<script>
           return m[1] ? '<a data-h="' + esc(m[1]) + '"><code>' + esc(m[0]) + "</code></a>" : "<code>" + esc(m[0]) + "</code>"; }).join(" ") : "") + "</li>");
     });
     h.push("</ol>");
+    if (S.cmp) {
+      var told = {stop: "stop", ocp: "OCP plays it", query: "common query asks around", fallback: "the fallback"};
+      var said = function (p) { return p.kind === "intent" ? p.top.id + " · " + p.top.intent : (told[p.kind] || "nobody"); };
+      var col = function (ch, p) {
+        return '<div><b>' + esc(ch ? "OVOS " + ch : "defaults") + "</b><ol class=\"cmp\">" + p.order.map(function (s) {
+          return "<li" + (s === p.hit ? ' class="hit"' : "") + ">" + esc(short(s)) + (s === p.hit ? " ✓" : "") + "</li>"; }).join("") +
+          "</ol>→ " + esc(said(p)) + "</div>";
+      };
+      var same = said(S.plan) === said(S.cmp) && S.plan.order.join() === S.cmp.order.join();
+      h.push('<div class="sidebyside"><div class="meta">Side by side – ' + (same ? "the same on both" :
+        (said(S.plan) === said(S.cmp) ? "the same answer, a different way there" : "<b>a different answer</b>")) + "</div>" +
+        col(S.ch, S.plan) + col(S.cmpCh, S.cmp) + "</div>");
+    }
     if (S.plan.best.length) h.push('<div class="guess"><b>Which skill?</b> Its sentences most like yours: ' + S.plan.best.slice(0, 3).map(function (g) {
       return esc(N[g.i].n) + " · " + esc(g.intent) + " " + Math.round(g.score * 100) + "%"; }).join(", ") +
       ". OVOS' own matchers (padatious, adapt) decide differently in the details.</div>");
@@ -876,20 +1015,31 @@ JS = r"""<script>
     view.x = left + (W - left - (x1 - x0) * view.s) / 2 - x0 * view.s;
     view.y = (H - (y1 - y0) * view.s) / 2 - y0 * view.s;
   }
+  function langInfo(code) { return (simData && simData.langs || []).filter(function (l) { return l.code === code; })[0] || {name: code, cover: 1}; }
+  function load() {
+    return (simData ? Promise.resolve(simData) : fetch("sim.json").then(function (r) { return r.json(); })).then(function (d) {
+      simData = d;
+      if (LANG === "en-US") return d;
+      if (LANGS[LANG]) return LANGS[LANG];
+      return fetch("sim-" + LANG + ".json").then(function (r) { return r.json(); }).then(function (x) { LANGS[LANG] = x; return x; });
+    }).then(function (x) { L = x; setLight(x.light); return simData; });
+  }
   function follow(text) {
     text = String(text || "").trim();
     if (!text) return;
     if (mode !== "bus") sec.querySelector('[data-mode="bus"]').click();
     show(-1);
-    (simData ? Promise.resolve(simData) : fetch("sim.json").then(function (r) { return r.json(); })).then(function (d) {
-      simData = d;
+    load().then(function (d) {
       // the channel chosen above the map, or testing: what the installer installs, so what most run
       var ch = chan && d.pipelines[chan] ? chan : d.pipelines.testing ? "testing" : "";
-      S = {text: text, ch: ch, plan: plan(text, ch), k: 0, t: 0, playing: true, seen: {}};
+      var cmpCh = sec.querySelector("#u-cmp").value;
+      S = {text: text, ch: ch, plan: plan(text, ch), k: 0, t: 0, playing: true, seen: {},
+           cmpCh: cmpCh && cmpCh !== ch && d.pipelines[cmpCh] ? cmpCh : null};
+      S.cmp = S.cmpCh ? plan(text, S.cmpCh) : null;
       var all = {};
       S.plan.steps.forEach(function (st) { st.nodes.forEach(function (i) { all[i] = 1; }); });
       fitTo(Object.keys(all).map(Number));
-      history.replaceState(null, "", "#say=" + encodeURIComponent(text));
+      history.replaceState(null, "", "#say=" + encodeURIComponent(text) + (LANG !== "en-US" ? "&lang=" + LANG : ""));
       simGo(0); last = 0; requestAnimationFrame(tick);
     }).catch(function () { stage.querySelector(".u-sim").hidden = false; stage.querySelector(".u-sim").textContent = "The simulation can't be loaded."; });
   }
@@ -908,10 +1058,11 @@ JS = r"""<script>
               word: "hello", language: "danish", what: "the dentist", item: "milk", plan: "today", day: "friday",
               song: "yesterday", genre: "jazz", room: "the kitchen", device: "the lamp", color: "blue", colour: "blue"};
   function random() {
-    var s = simData.skills[Math.floor(Math.random() * simData.skills.length)], ks = Object.keys(s[2]),
+    var s = L.skills[Math.floor(Math.random() * L.skills.length)], ks = Object.keys(s[2]),
         tpl = s[2][ks[Math.floor(Math.random() * ks.length)]], line = tpl[Math.floor(Math.random() * tpl.length)];
     // the slots' names kept, so the sentence can be filled before it is unfolded
-    var named = line.replace(/\{([^}:]+)(:[^}]*)?\}/g, function (m, slot) { return FILL[slot] || slot.replace(/_/g, " "); });
+    var named = line.replace(/\{([^}:]+)(:[^}]*)?\}/g, function (m, slot) {
+      return (LANG === "en-US" && FILL[slot]) || (LANG === "en-US" ? slot.replace(/_/g, " ") : "…"); });
     var list = unfold(named.replace(/<[^>]*>/g, "it"));
     return list[Math.floor(Math.random() * list.length)] || named;
   }
@@ -919,10 +1070,31 @@ JS = r"""<script>
     b.addEventListener("click", function () {
       var say = sec.querySelector("#u-say");
       if (b.dataset.say !== "?") { say.value = b.dataset.say; follow(b.dataset.say); return; }
-      (simData ? Promise.resolve(simData) : fetch("sim.json").then(function (r) { return r.json(); })).then(function (d) {
-        simData = d; say.value = random(); follow(say.value); });
+      load().then(function () { say.value = random(); follow(say.value); });
     });
   });
+  // the language to follow a sentence in: the browser's own, when the atlas has it
+  var lsel = sec.querySelector("#u-lang");
+  function pickLang(code) {
+    if (!lsel.querySelector('option[value="' + code + '"]')) return;
+    LANG = code; lsel.value = code; L = null;
+    sec.querySelectorAll(".u-examples button[data-say]").forEach(function (b) { b.hidden = LANG !== "en-US" && b.dataset.say !== "?"; });
+    sec.querySelector("#u-say").placeholder = LANG === "en-US" ? "Follow a sentence: what time is it" : "Follow a sentence – or 🎲 for one of its skills' own";
+  }
+  lsel.addEventListener("change", function () { pickLang(lsel.value); if (S) follow(S.text); });
+  sec.querySelector("#u-cmp").addEventListener("change", function () { if (S) follow(S.text); });
+  (function () {
+    var want = /lang=([^&]+)/.exec(location.hash);
+    if (want) return pickLang(decodeURIComponent(want[1]));
+    var codes = Array.prototype.map.call(lsel.options, function (o) { return o.value; });
+    (navigator.languages || [navigator.language || ""]).some(function (b) {
+      b = String(b).toLowerCase();
+      var hit = codes.filter(function (c) { return c.toLowerCase() === b; })[0] ||
+                codes.filter(function (c) { return c.split("-")[0].toLowerCase() === b.split("-")[0]; })[0];
+      if (hit) { pickLang(hit); return true; }
+      return false;
+    });
+  })();
   sec.querySelector("#u-go").addEventListener("click", function () { follow(sec.querySelector("#u-say").value || "what time is it"); });
   sec.querySelector("#u-say").addEventListener("keydown", function (ev) { if (ev.key === "Enter") follow(ev.target.value || "what time is it"); });
 
@@ -933,6 +1105,9 @@ JS = r"""<script>
     dl.innerHTML = N.map(function (n) { return '<option value="' + esc(n.n) + '">'; }).join("");
     var os = sec.querySelector("#u-owner");
     d.owners.forEach(function (o, i) { var op = document.createElement("option"); op.value = i; op.textContent = o; os.appendChild(op); });
+    var cmp = sec.querySelector("#u-cmp");
+    if (!d.channels.length) cmp.hidden = true;
+    d.channels.forEach(function (c) { var op = document.createElement("option"); op.value = c; op.textContent = "… and on OVOS " + c; cmp.appendChild(op); });
     var cs = sec.querySelector("#u-chan");
     if (!d.channels.length) cs.hidden = true;
     d.channels.forEach(function (c) { var op = document.createElement("option"); op.value = c;
@@ -941,7 +1116,7 @@ JS = r"""<script>
     if (/view=deps/.test(location.hash)) sec.querySelector('[data-mode="deps"]').click();
     var m = /map=([^&]+)/.exec(location.hash), want = m ? decodeURIComponent(m[1]) : null;
     if (want) N.forEach(function (n, i) { if (n.n === want) { centre(i); show(i); } });
-    var say = /say=([^&]+)/.exec(location.hash);
+    var say = /say=([^&]+)/.exec(location.hash);   // (#say=…&lang=… – the language was picked above)
     if (say) { sec.querySelector("#u-say").value = decodeURIComponent(say[1]); follow(decodeURIComponent(say[1])); }
     draw();
     if (window.ResizeObserver) new ResizeObserver(function () { size(); redraw(); }).observe(stage);
@@ -950,8 +1125,12 @@ JS = r"""<script>
 </script>"""
 
 
-def html(data):
+def html(data, langs=None):
     """The map's markup, the families' buttons and its script, for the front page."""
+    langs = langs or [{"code": "en-US", "name": "English", "cover": 1.0}]
+    picker = ('<select id="u-lang" aria-label="The language to follow it in">' + "".join(
+        f'<option value="{l["code"]}">{l["name"]}' + ("" if l["code"] == "en-US" else
+        f' · {round(l["cover"] * 100)}% of the intents') + "</option>" for l in langs) + "</select>")
     n_bus = sum(1 for e in data["edges"] if e[2] == "b")
     return (f'<section class="universe" id="universe" aria-label="Map of the ecosystem"><style>{CSS}</style>'
             '<div class="u-bar">'
@@ -971,8 +1150,10 @@ def html(data):
             f'<div class="u-fams">{chips(data)}<button type="button" class="u-fam" id="u-all">all</button></div>'
             '<div class="u-simbar"><input type="text" id="u-say" placeholder="Follow a sentence: what time is it" '
             'aria-label="A sentence to follow through OpenVoiceOS" maxlength="160">'
-            '<button type="button" id="u-go">▶ Follow it</button>'
-            '<span class="meta">A simulation from the atlas&#39; data – how it would roughly go, in English</span></div>'
+            + picker + '<button type="button" id="u-go">▶ Follow it</button>'
+            '<select id="u-cmp" aria-label="Compare with another OVOS channel"><option value="">Compare with a channel …</option></select>'
+            f'<span class="meta">A simulation from the atlas&#39; data – how it would roughly go, in {len(langs)} '
+            f'language{"s" if len(langs) != 1 else ""}</span></div>'
             '<div class="u-examples">Try: ' + "".join(f'<button type="button" data-say="{s}">{s}</button>' for s in EXAMPLES)
             + '<button type="button" data-say="?" title="One of the skills&#39; own sentences, picked at random">'
             '🎲 a sentence from a skill</button></div>'
