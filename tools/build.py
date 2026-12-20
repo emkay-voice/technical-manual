@@ -197,6 +197,28 @@ NOTE_JS = """<script>
 
 # What the technical manual adds to the manual's look.
 CSS += """
+.card { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0 18px; }
+.card .tile { display:flex; flex-direction:column; min-width:92px; padding:8px 12px; border-radius:12px; text-decoration:none;
+  background:var(--card); border:1px solid var(--line); color:var(--soft); }
+.card .tile b { font-size:19px; line-height:1.2; color:var(--text, inherit); } .card .tile span { font-size:12px; }
+.card .tile.ok { border-color:#3fb950; } .card .tile.ok b { color:#3fb950; }
+.card .tile.warn { border-color:#f85149; } .card .tile.warn b { color:#f85149; }
+.card .tile.note { border-color:#ffb347; } .card .tile.note b { color:#ffb347; }
+.card .tile.none b { font-size:15px; }
+ul.says { columns:2; column-gap:28px; font-size:14px; } ul.says li { break-inside:avoid; }
+details.clash > summary { color:inherit; } details > summary .meta { margin-left:4px; }
+ul.tree, ul.tree ul { list-style:none; padding-left:18px; margin:4px 0; } ul.tree li { margin:2px 0; }
+.preview { max-width:460px; margin:12px 0 16px; border:1px solid var(--line); border-radius:14px; background:var(--card); overflow:hidden; }
+.preview .ph { padding:8px 14px; font-weight:600; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; }
+.preview .ph span { font-weight:400; font-size:12px; color:var(--soft); }
+.preview label { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px 14px; border-bottom:1px solid var(--line); }
+.preview label:last-child { border-bottom:0; } .preview label > span { display:flex; flex-direction:column; }
+.preview small { color:var(--soft); font-size:12px; }
+.preview input, .preview select { font:inherit; font-size:14px; max-width:180px; background:transparent; color:inherit;
+  border:1px solid var(--line); border-radius:8px; padding:3px 8px; }
+.preview .toggle { width:38px; height:22px; border-radius:11px; background:var(--line); position:relative; flex:none; }
+.preview .toggle::after { content:""; position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:50%; background:#fff; }
+.preview .toggle.on { background:#3fb950; } .preview .toggle.on::after { left:19px; }
 button.watch { background:var(--card); color:var(--soft); border:1px solid var(--line); border-radius:999px; padding:1px 11px;
   font:inherit; font-size:13px; cursor:pointer; margin-right:6px; vertical-align:1px; }
 button.watch[aria-pressed=true] { border-color:#ffb347; color:#ffb347; }
@@ -916,6 +938,9 @@ def component_page(fam, r):
          f'<span class="kind">{esc(p.get("kind"))}</span> <span class="meta">{esc(r["full"])}'
          f'{" · " + esc(p.get("version")) if p.get("version") else ""}</span></div></div>',
          f"<p>{esc(summary)}</p>"]
+    issues = [h for h in health(fam) if h["repo"] == name]
+    chk = channel_check(fam, r)
+    b += report_card(fam, r, issues, chk)
     if r.get("why"):
         b.append(f"<blockquote><p>Outside emkay-voice: {esc(r['why'])}</p></blockquote>")
     deeper = S["deeper"].get(r.get("family") or "")
@@ -969,11 +994,13 @@ def component_page(fam, r):
     if d:
         b.append("<h2 id=\"diagram\">Bus messages at a glance</h2>" + d)
     b += bus_tables(fam, r)
+    b += migration(fam, r)
+    b += channel_section(fam, r, chk)
     b += dependencies(fam, r)
     b += settings_tables(r)
     b += intents_table(r)
+    b += sentences_section(fam, r)
     b += contracts(r)
-    issues = [h for h in health(fam) if h["repo"] == name]
     if issues:
         b.append('<h2 id="health">Health</h2><ul>' + "".join(
             f'<li class="warn">{esc(h["what"])}: {h["html"]}</li>' for h in issues) + "</ul>")
@@ -1051,14 +1078,326 @@ def dependencies(fam, r):
             for d in built)))
     if deep_on:
         rows.append(("… and through them", more(deep_on, "more it needs, through what it is built on")))
+        rows.append(("Step by step", f'<details><summary>unfold what it is built on</summary>{dep_tree(fam, name, on)}</details>'))
     if users:
         rows.append(("Used by", more(users, "repos built on it") if len(users) > 12 else links(users)))
     if deep_by:
         rows.append(("… and through them", more(deep_by, "more repos built on it through others – a change here can reach them")))
+        rows.append(("Step by step", f'<details><summary>unfold what is built on it</summary>{dep_tree(fam, name, by, 4)}</details>'))
     if others:
         rows.append(("Outside " + S["the_family"], ", ".join(f"<code>{esc(x)}</code>" for x in others)))
     b.append("<table>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows) + "</table>")
     return b
+
+
+# ----------------------------------------------------------------------------- each repo, closer
+
+def vkey(v):
+    """A version as something to compare (PEP 440, enough of it): release padded, then a/b/rc/final/post."""
+    m = re.match(r"v?(\d+(?:\.\d+)*)(?:[-_.]?(a|alpha|b|beta|rc|c|dev|post)[-_.]?(\d*))?", str(v).strip().lower())
+    if not m:
+        return None
+    rel = tuple(int(x) for x in m.group(1).split("."))[:6]
+    rel = rel + (0,) * (6 - len(rel))
+    tag, n = m.group(2), int(m.group(3) or 0)
+    rank = {"dev": -1, "a": 0, "alpha": 0, "b": 1, "beta": 1, "rc": 2, "c": 2, "post": 4}.get(tag, 3)
+    return rel + (rank, n)
+
+
+def spec_ok(key, spec):
+    """Does a version (vkey) meet a requirement such as ">=1.0,<2.0"? None when it cannot be read."""
+    for part in [x.strip() for x in str(spec).split(",") if x.strip()]:
+        m = re.match(r"(~=|==|!=|>=|<=|>|<|===)\s*(.+)", part)
+        if not m:
+            return None
+        op, raw = m.groups()
+        if raw.endswith(".*"):
+            want = vkey(raw[:-2])
+            if want is None:
+                return None
+            n = len(raw[:-2].split("."))
+            same = key[:n] == want[:n]
+            if (op == "==" and not same) or (op == "!=" and same):
+                return False
+            continue
+        want = vkey(raw)
+        if want is None:
+            return None
+        if op == "~=":
+            n = max(len(raw.split(".")) - 1, 1)
+            if not (key >= want and key[:n] == want[:n]):
+                return False
+            continue
+        ok = {"==": key == want, "===": key == want, "!=": key != want, ">=": key >= want, "<=": key <= want,
+              ">": key > want, "<": key < want}[op]
+        if not ok:
+            return False
+    return True
+
+
+def ranges_meet(a, b):
+    """Can one version meet both requirements? Tried on every bound either names, and just below and above it."""
+    keys = [vkey(x) for x in re.findall(r"[\d][\w.]*", f"{a},{b}")]
+    keys = [k for k in keys if k]
+    tries = [(0,) * 6 + (3, 0), (999,) * 6 + (3, 0)]
+    for k in keys:
+        tries += [k, k[:6] + (-2, 0), k[:6] + (4, 99), k[:5] + (k[5] + 1, 3, 0)]
+    for k in tries:
+        if spec_ok(k, a) is not False and spec_ok(k, b) is not False:
+            return True
+    return False
+
+
+def split_req(req):
+    """("ovos-utils", ">=0.5,<1.0") from "ovos-utils>=0.5,<1.0; python_version>'3.8'"."""
+    req = req.split(";")[0]
+    name = re.split(r"[<>=!~\[ ]", req, maxsplit=1)[0].strip()
+    rest = re.sub(r"\[.*?\]", "", req[len(name):]).strip().strip("()").strip()
+    return norm(name), rest
+
+
+def channel_check(fam, r):
+    """For each OpenVoiceOS channel: is the package in it, is today's version inside its range, and can the
+    repo's own requirements be installed next to the versions the channel pins? {channel: {...}}"""
+    out = {}
+    if not fam.channels:
+        return out
+    p = r["pyproject"] or {}
+    mine = vkey(p.get("version") or "")
+    own = fam.channels_of(r)
+    for c, info in fam.channels.items():
+        pins = info["pins"]
+        clash = []
+        for req in p.get("requires") or []:
+            pkg, want = split_req(req)
+            if want and pkg in pins and not ranges_meet(want, pins[pkg]):
+                clash.append((pkg, want, pins[pkg]))
+        where = None
+        if c in own and mine:
+            ok = spec_ok(mine, own[c])
+            if ok is False:
+                low = re.search(r">=?\s*([\w.]+)", own[c])
+                where = "older" if low and vkey(low.group(1)) and mine < vkey(low.group(1)) else "newer"
+            elif ok:
+                where = "inside"
+        out[c] = {"in": c in own, "range": own.get(c), "where": where, "clash": clash}
+    return out
+
+
+def channel_section(fam, r, chk):
+    """Version drift and installability, one row a channel."""
+    if not chk:
+        return []
+    p = r["pyproject"] or {}
+    word = {"inside": '<span class="ok">today\'s version is inside</span>',
+            "newer": '<span class="note">today\'s version is newer – the channel has not caught up</span>',
+            "older": '<span class="warn">today\'s version is older than the channel asks for</span>'}
+    rows = []
+    for c, x in chk.items():
+        first = (f'installs <code>{esc(x["range"])}</code> · ' + word.get(x["where"], "")) if x["in"] \
+            else '<span class="meta">does not install it</span>'
+        if x["clash"]:
+            ahead = x["where"] == "newer" or not x["in"]
+            first += ("<br><span class=\"meta\">Today's code needs newer versions than the channel has – it can move "
+                      "there when they do:</span>" if ahead else "") + "<br>" + "<br>".join(
+                f'<span class="{"note" if ahead else "warn"}">{"↑" if ahead else "✗"} needs <code>{esc(pkg)}{esc(want)}</code>, '
+                f'the channel pins <code>{esc(pin)}</code></span>' for pkg, want, pin in x["clash"])
+        elif p.get("requires"):
+            first += '<br><span class="ok">✓ its requirements fit the channel\'s pins</span>'
+        rows.append((f'<a href="{esc(fam.channels[c]["url"])}">{esc(c)}</a>', first))
+    return ['<h2 id="channels">On OpenVoiceOS\' channels</h2>',
+            f'<p>Today\'s version{" <code>" + esc(p["version"]) + "</code>" if p.get("version") else ""} next to what '
+            "each channel's constraints file installs, and whether what it asks for in <code>pyproject.toml</code> "
+            "can be installed next to the versions that channel pins (checked on the version numbers alone).</p>",
+            "<table>" + "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows) + "</table>"]
+
+
+def migration(fam, r):
+    """The Mycroft-era names it still uses, and the ovos.* names they have now."""
+    said = [(m, side) for side in ("emits", "listens") for m in sorted(r[side]) if m in fam.modern]
+    if not said:
+        return []
+    rows = "".join(
+        f'<tr><td>{msg_link(fam, m)}</td><td>{"sends" if side == "emits" else "hears"}</td>'
+        f'<td>{msg_link(fam, fam.modern[m]) if fam.modern[m] in fam.msgs else "<code>" + esc(fam.modern[m]) + "</code>"}</td>'
+        f'<td>{esc((fam.spec_of(m) or {}).get("spec") or "")}</td></tr>' for m, side in said)
+    return ['<h2 id="migration">Moving to the ovos.* names</h2>',
+            f"<p>{len(said)} of its messages still use the Mycroft-era name. ovos-bus-client bridges them while it runs, "
+            "so nothing is broken today; the new name is what OpenVoiceOS' specifications use (ovos-spec-tools' "
+            "migration map).</p>",
+            f"<table><tr><th>Old name</th><th></th><th>New name</th><th>Spec</th></tr>{rows}</table>"]
+
+
+#: every skill's sentences, unfolded once: {repo: {intent: [sentence, …]}} and {sentence: {(repo, intent)}}
+_SENT = {}
+PER_TEMPLATE, PER_INTENT = 300, 3000
+
+
+def sentence_index(fam):
+    if id(fam) in _SENT:
+        return _SENT[id(fam)]
+    try:
+        from itertools import islice
+        from ovos_spec_tools.expansion import iter_expand
+    except Exception:
+        _SENT[id(fam)] = ({}, {})
+        return _SENT[id(fam)]
+    per, owners = {}, defaultdict(set)
+    for name, r in fam.repos.items():
+        if name.endswith("-example"):
+            continue
+        for intent, lines in ((r["locale"].get("templates") or {}).items()):
+            got = []
+            for line in lines:
+                try:
+                    for s in islice(iter_expand(line), PER_TEMPLATE):
+                        got.append(s)
+                except Exception:
+                    continue
+                if len(got) >= PER_INTENT:
+                    break
+            seen = list(dict.fromkeys(got))
+            if not seen:
+                continue
+            per.setdefault(name, {})[intent] = seen
+            for s in seen:
+                words = [w for w in s.split() if not w.startswith("{")]
+                if len(words) < 2:      # "{query}" or "play {x}" says too little to count as a clash
+                    continue
+                owners[re.sub(r"\{[^}]*\}", "{}", s.lower())].add((name, intent))
+    _SENT[id(fam)] = (per, owners)
+    return _SENT[id(fam)]
+
+
+def collisions(fam, name):
+    """{intent: {(other repo, other intent): [sentence, …]}} – the same sentence in another skill."""
+    per, owners = sentence_index(fam)
+    out = {}
+    for intent, sents in (per.get(name) or {}).items():
+        for s in sents:
+            key = re.sub(r"\{[^}]*\}", "{}", s.lower())
+            for other in owners.get(key, ()):
+                if other[0] != name:
+                    out.setdefault(intent, {}).setdefault(other, []).append(s)
+    return out
+
+
+def sentences_section(fam, r):
+    """The skill's sentences per intent, unfolded, and where another skill has the very same sentence."""
+    per, _ = sentence_index(fam)
+    mine = per.get(r["name"])
+    if not mine:
+        return []
+    clash = collisions(fam, r["name"])
+    n = sum(len(v) for v in clash.values())
+    b = ['<h2 id="sentences">What you can say to it</h2>',
+         "<p>Its English (en-US) intent templates unfolded into the sentences they match (ovos-spec-tools' "
+         f"<code>expand</code>, at most {PER_INTENT} an intent)."
+         + (f' <span class="warn">{len(clash)} of its intents share sentences with other skills</span> – which one '
+            "answers then depends on the pipeline and on how sure each matcher is."
+            if clash else ' <span class="ok">No other skill in the atlas has the same sentences.</span>') + "</p>"]
+    for intent in sorted(mine):
+        sents = mine[intent]
+        sample = sents[:40]
+        others = clash.get(intent) or {}
+        head = (f'<code>{esc(intent)}</code> <span class="meta">{len(sents)} sentences</span>'
+                + (f' <span class="warn">· shared with {len(others)}</span>' if others else ""))
+        body = "<ul class=\"says\">" + "".join(f"<li>{esc(s)}</li>" for s in sample) + "</ul>"
+        if len(sents) > len(sample):
+            body += f'<p class="meta">… and {len(sents) - len(sample)} more.</p>'
+        if others:
+            body += "<p><b>The same sentence in another skill:</b></p><ul>" + "".join(
+                f'<li><a href="c-{esc(o)}.html#sentences">{esc(o)}</a> <code>{esc(oi)}</code>: '
+                + ", ".join(f"“{esc(s)}”" for s in ss[:3]) + (f' <span class="meta">+{len(ss) - 3}</span>' if len(ss) > 3 else "")
+                + "</li>" for (o, oi), ss in sorted(others.items()))
+            body += "</ul>"
+        b.append(f"<details{' class=clash' if others else ''}><summary>{head}</summary>{body}</details>")
+    return b
+
+
+def settings_preview(r):
+    """The settings as a user meets them: a still picture of the control-panel page, nothing saved."""
+    fields = []
+    for s in r["settings"]:
+        label = esc(s.get("label") or s["name"])
+        d = s.get("default")
+        kind = (s.get("type") or "").lower()
+        if s.get("options"):
+            inp = "<select disabled>" + "".join(
+                f'<option{" selected" if o == d else ""}>{esc(o)}</option>' for o in s["options"]) + "</select>"
+        elif kind in ("bool", "boolean", "checkbox", "toggle", "switch"):
+            inp = f'<span class="toggle{" on" if d else ""}"></span>'
+        elif kind in ("number", "int", "integer", "float", "slider", "range"):
+            inp = f'<input type="number" disabled value="{esc(d if d is not None else "")}">'
+        elif kind == "password":
+            inp = '<input type="password" disabled value="••••">'
+        else:
+            inp = f'<input type="text" disabled value="{esc(d if d is not None else "")}">'
+        hint = f'<small>{esc(s["hint"])}</small>' if s.get("hint") else ""
+        fields.append(f"<label><span>{label}{hint}</span>{inp}</label>")
+    if not fields:
+        return []
+    return [f'<div class="preview" aria-label="How its settings page looks"><div class="ph">{esc(r["name"])} · settings'
+            '<span>preview</span></div>' + "".join(fields) + "</div>"]
+
+
+def dep_tree(fam, name, graph, depth=5):
+    """What it is built on, step by step, folded: a <details> per repo that is itself built on something."""
+    def walk(n, level, path):
+        kids = graph.get(n, [])
+        if not kids:
+            return f'<li><a href="c-{esc(n)}.html">{esc(n)}</a></li>'
+        if n in path or level >= depth:
+            return f'<li><a href="c-{esc(n)}.html">{esc(n)}</a> <span class="meta">…</span></li>'
+        inner = "".join(walk(k, level + 1, path | {n}) for k in kids)
+        return (f'<li><details><summary><a href="c-{esc(n)}.html">{esc(n)}</a> '
+                f'<span class="meta">{len(kids)}</span></summary><ul>{inner}</ul></details></li>')
+    kids = graph.get(name, [])
+    if not kids:
+        return ""
+    return '<ul class="tree">' + "".join(walk(k, 1, {name}) for k in kids) + "</ul>"
+
+
+def report_card(fam, r, issues, chk):
+    """The repo at a glance, at the top of its page: each tile links to the section that says more."""
+    warn = sum(1 for h in issues if h["level"] == "warn")
+    note = sum(1 for h in issues if h["level"] == "note")
+    lint = (r.get("locale") or {}).get("lint") or {}
+    errs, wns = len(lint.get("errors") or []), len(lint.get("warnings") or [])
+    legacy = len({m for m in set(r["emits"]) | set(r["listens"]) if m in fam.modern})
+    described = bool(r.get("busdoc_from") or (r.get("busdoc") and not r["busdoc"].get("error")))
+    langs = len(r["locale"]["languages"])
+    clash = collisions(fam, r["name"])
+    said = set(r["emits"]) | set(r["listens"])
+
+    def tile(cls, big, small, href=None):
+        if not href:
+            return f'<span class="tile {cls}"><b>{big}</b><span>{small}</span></span>'
+        return f'<a class="tile {cls}" href="{href}"><b>{big}</b><span>{small}</span></a>'
+
+    tiles = [tile("warn" if warn else ("note" if note else "ok"), "✓" if not (warn or note) else f"{warn}·{note}",
+                  "Health" if not (warn or note) else "Health: warn · note", "#health" if issues else None)]
+    if lint:
+        tiles.append(tile("warn" if errs else ("note" if wns else "ok"), "✓" if not (errs or wns) else f"{errs}·{wns}",
+                          "ovos-spec-lint" if not (errs or wns) else "lint: errors · warnings", "#health"))
+    if said:
+        tiles.append(tile("ok" if not legacy else "note", "✓" if not legacy else str(legacy),
+                          "ovos.* names" if not legacy else "old names to move", "#migration" if legacy else "#sends"))
+        tiles.append(tile("ok" if described else "warn", "✓" if described else "✗", "bus.yaml" if described else "not described",
+                          "#sends"))
+    if r["locale"]["intent_files"]:
+        tiles.append(tile("ok" if not clash else "note", "✓" if not clash else str(len(clash)),
+                          "own sentences" if not clash else "intents shared", "#sentences"))
+    if langs:
+        tiles.append(tile("ok" if langs > 1 else "note", str(langs), "languages" if langs > 1 else "language"))
+    for c, x in chk.items():
+        bad = x["in"] and (x["where"] == "older" or (x["clash"] and x["where"] != "newer"))
+        mark = "–" if not x["in"] else ("✗" if bad else ("↑" if x["where"] == "newer" else "✓"))
+        cls = "warn" if bad else ("note" if mark == "↑" else ("ok" if x["in"] else "none"))
+        tiles.append(tile(cls, mark, c, "#channels"))
+    if r.get("date"):
+        tiles.append(tile("none", esc(str(r["date"])[:10]), "last commit"))
+    return ['<div class="card">' + "".join(tiles) + "</div>"]
 
 
 # ----------------------------------------------------------------------------- night by night
@@ -1322,6 +1661,7 @@ def settings_tables(r):
             f'<td>{esc(s.get("where") or "")}</td></tr>' for s in r["settings"])
         out.append('<h2 id="settings">Settings</h2><p>What a user can change, from the control-panel page '
                    '(<code>controlpanel.json</code>) or <code>settingsmeta.json</code>.</p>'
+                   + "".join(settings_preview(r)) +
                    '<table><tr><th>Key</th><th>Label</th><th>Type</th><th>Default</th><th>Choices</th>'
                    f'<th>Stored in</th></tr>{rows}</table>')
     shown = {s["name"] for s in r["settings"]}
