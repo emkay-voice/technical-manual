@@ -208,6 +208,7 @@ details.fold pre { max-height:480px; overflow:auto; }
 input.filter { font:inherit; width:min(420px, 100%); padding:6px 10px; border-radius:8px; border:1px solid var(--line);
   background:var(--card); color:inherit; }
 #setopen { font:inherit; font-size:13px; padding:5px 12px; border-radius:8px; border:1px solid var(--line); background:none; color:var(--soft); cursor:pointer; }
+.mapnums { margin:4px 0 14px; } .mapnums b { color:var(--ink, inherit); }
 .card { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0 18px; }
 .card .tile { display:flex; flex-direction:column; min-width:92px; padding:8px 12px; border-radius:12px; text-decoration:none;
   background:var(--card); border:1px solid var(--line); color:var(--soft); }
@@ -296,7 +297,7 @@ def render(text):
     # the README has the site's own pages at their full address (it is read on GitHub and PyPI
     # too, design: guide/readme.md); here they are pages next to it
     text = re.sub(r"\]\(" + re.escape(S["url"]) + r"([^)\s]+)\)", r"](\1)", text)
-    text = re.sub(r"\]\((?:\.\./)?README\.md(#[^)]*)?\)", r"](index.html\1)", text)
+    text = re.sub(r"\]\((?:\.\./)?README\.md(#[^)]*)?\)", r"](%s\1)" % CONTENTS_PAGE(), text)
     text = re.sub(r'(\]\(|href=")(?:docs/)?(\d\d-[a-z0-9-]+)\.md', r"\1\2.html", text)
     body = markdown.markdown(text, extensions=["tables", "fenced_code", "toc", "md_in_html"],
                              extension_configs={"toc": {"permalink": False}})
@@ -551,6 +552,23 @@ PEEK_JS = r"""<script>
   addEventListener("scroll", hide, { passive: true });
 })();
 </script>"""
+
+
+def CONTENTS_PAGE():
+    """Where the README is shown: the front page – or, where the map is the front page, contents.html."""
+    return "contents.html" if S["universe"] else "index.html"
+
+
+def map_front(fam, n, readme_html):
+    """The front page when it is the map: the title, the README's first paragraph, the numbers in a line,
+    and the map – the README itself is Contents (contents.html)."""
+    h1 = re.search(r"<h1.*?</h1>", readme_html, re.S)
+    first = re.search(r"<p>.*?</p>", readme_html[h1.end() if h1 else 0:], re.S)
+    nums = (f'<p class="meta mapnums"><b>{n.get("repos", 0)}</b> repos from {n.get("owners", 0)} owners · '
+            f'<b>{n.get("skills", 0)}</b> skills and {n.get("plugins", 0)} plugins · <b>{n.get("messages", 0)}</b> bus messages · '
+            f'<b>{n.get("languages", 0)}</b> languages · made from the code {esc(fam.made)} · '
+            '<a href="contents.html">Contents →</a></p>')
+    return (h1.group(0) if h1 else f"<h1>{esc(S['index'])}</h1>") + (first.group(0) if first else "") + nums
 
 
 def peek_data(fam):
@@ -2636,7 +2654,7 @@ def search_index(fam, pages):
     """Everything worth finding, each with where it lives: g (group), t (title), u (link),
     w (where, shown beside the title), x (text shown), k (more words it is found by)."""
     out = []
-    for path, name, title in [(ROOT / "README.md", "index.html", "Contents")] + list(pages):
+    for path, name, title in [(ROOT / "README.md", CONTENTS_PAGE(), "Contents")] + list(pages):
         body = render(fill(path.read_text(encoding="utf-8"), numbers(fam)))
         parts = re.split(r'<h2 id="([^"]+)">(.*?)</h2>', body)
         out.append({"g": "Chapters", "t": title, "u": name, "w": "", "x": plain(parts[0])[:220]})
@@ -2749,7 +2767,9 @@ def main():
             r["icon"] = None
 
     pages = chapters()
-    nav = [(None, "index.html", "Contents")] + pages
+    lead = [(None, "index.html", "Map"), (None, "contents.html", "Contents")] if S["universe"] else \
+        [(None, "index.html", "Contents")]
+    nav = lead + pages
     n = numbers(fam)
     if S["history"]:
         if ("changes.html", "Changes") not in MADE:
@@ -2757,9 +2777,12 @@ def main():
         write_history(fam, n)
     readme = fill((ROOT / "README.md").read_text(encoding="utf-8"), n)
     front = render(readme)
+    contents = front
+    if S["universe"]:
+        front = map_front(fam, n, front)
     if S["history"]:
         at = front.find("</p>", front.find("</h1>"))
-        at = at + 4 if at >= 0 else 0
+        at = len(front) if S["universe"] else (at + 4 if at >= 0 else 0)   # the map's front page: after the numbers
         front = front[:at] + '<section id="watched" hidden></section>' + WATCH_JS % {"store": S["storage"]} + front[at:]
     if S["universe"]:
         import universe
@@ -2771,13 +2794,17 @@ def main():
         for code, x in per_lang.items():       # each language's skills, fetched when it is picked
             (SITE / f"sim-{code}.json").write_text(json.dumps(x, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         at = front.find("</p>", front.find("</h1>"))
-        at = at + 4 if at >= 0 else 0
+        at = len(front) if S["universe"] else (at + 4 if at >= 0 else 0)   # the map's front page: after the numbers
         front = front[:at] + universe.html(data, sim["langs"]) + front[at:]
     write("index.html", page(S["index"], front, "index.html", nav,
-                             fam.made, None, pages[0] if pages else None))
+                             fam.made, None, nav[1] if len(nav) > 1 else None))
+    if S["universe"]:
+        write("contents.html", page("Contents", contents, "contents.html", nav, fam.made, nav[0],
+                                    pages[0] if pages else None))
     for i, (path, name, title) in enumerate(pages):
         nxt = pages[i + 1] if i + 1 < len(pages) else (None, MADE[0][0], MADE[0][1])
-        write(name, page(title, render(fill(path.read_text(encoding="utf-8"), n)), name, nav, fam.made, nav[i], nxt))
+        write(name, page(title, render(fill(path.read_text(encoding="utf-8"), n)), name, nav, fam.made,
+                         nav[i + len(lead) - 1], nxt))
 
     # the repos' own documents (SPEC.md, docs/…): pages here, opened in a window from a component's page
     for name, r in fam.repos.items():
