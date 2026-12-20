@@ -197,6 +197,10 @@ NOTE_JS = """<script>
 
 # What the technical manual adds to the manual's look.
 CSS += """
+.bar { display:inline-block; width:90px; height:8px; border-radius:4px; background:var(--line); vertical-align:middle; overflow:hidden; }
+.bar > span { display:block; height:100%; background:#3fb950; }
+svg.spark { color:#58a6ff; vertical-align:middle; }
+ul.toc { display:flex; flex-wrap:wrap; gap:6px 16px; padding:0; list-style:none; }
 details.fold { border:1px solid var(--line); border-radius:10px; margin:6px 0; padding:0 12px; background:var(--card); }
 details.fold > summary { padding:8px 0; cursor:pointer; } details.fold[open] > summary { border-bottom:1px solid var(--line); margin-bottom:8px; }
 details.fold pre { max-height:480px; overflow:auto; }
@@ -309,7 +313,7 @@ def chapters():
 
 #: the made pages, in the menu after the written chapters
 MADE = [("components.html", "Components"), ("bus.html", "Bus messages"),
-        ("settings.html", "Settings and configuration"), ("health.html", "Health")]
+        ("settings.html", "Settings and configuration"), ("health.html", "Health"), ("ecosystem.html", "The ecosystem")]
 
 
 # A peek at the code: holding the mouse over a link to a line of code shows that part of the file, as an
@@ -1242,8 +1246,10 @@ def channel_section(fam, r, chk):
         if x["clash"]:
             ahead = x["where"] == "newer" or not x["in"]
             first += ("<br><span class=\"meta\">Today's code needs newer versions than the channel has – it can move "
-                      "there when they do:</span>" if ahead else "") + "<br>" + "<br>".join(
-                f'<span class="{"note" if ahead else "warn"}">{"↑" if ahead else "✗"} needs <code>{esc(pkg)}{esc(want)}</code>, '
+                      "there when they do:</span>" if ahead else
+                      "<br><span class=\"meta\">Held back: the range lets today's version in, but what it asks for doesn't "
+                      "fit the channel's pins, so an install gets an older release from the range:</span>") + "<br>" + "<br>".join(
+                f'<span class="note">↑ needs <code>{esc(pkg)}{esc(want)}</code>, '
                 f'the channel pins <code>{esc(pin)}</code></span>' for pkg, want, pin in x["clash"])
         elif p.get("requires"):
             first += '<br><span class="ok">✓ its requirements fit the channel\'s pins</span>'
@@ -1440,13 +1446,217 @@ def report_card(fam, r, issues, chk):
                           {"ok": "on PyPI", "unreleased": "not released yet", "behind": "PyPI is ahead",
                            "missing": "not on PyPI", "unknown": "PyPI unknown"}[st], "#channels"))
     for c, x in chk.items():
-        bad = x["in"] and (x["where"] == "older" or (x["clash"] and x["where"] != "newer"))
-        mark = "–" if not x["in"] else ("✗" if bad else ("↑" if x["where"] == "newer" else "✓"))
+        bad = x["in"] and x["where"] == "older"
+        held = x["in"] and x["clash"] and x["where"] == "inside"
+        mark = "–" if not x["in"] else ("✗" if bad else ("↑" if x["where"] == "newer" or held else "✓"))
         cls = "warn" if bad else ("note" if mark == "↑" else ("ok" if x["in"] else "none"))
         tiles.append(tile(cls, mark, c, "#channels"))
     if r.get("date"):
         tiles.append(tile("none", esc(str(r["date"])[:10]), "last commit"))
     return ['<div class="card">' + "".join(tiles) + "</div>"]
+
+
+# ----------------------------------------------------------------------------- the whole ecosystem
+
+def spark(values, w=220, h=44):
+    """A small line of numbers over the nights, as SVG."""
+    vals = [v for v in values if isinstance(v, (int, float))]
+    if len(vals) < 2:
+        return '<span class="meta">one night so far</span>'
+    lo, hi = min(vals), max(vals)
+    span = (hi - lo) or 1
+    pts = " ".join(f"{i * (w - 4) / (len(vals) - 1) + 2:.1f},{h - 4 - (v - lo) * (h - 8) / span:.1f}" for i, v in enumerate(vals))
+    return (f'<svg class="spark" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="from {vals[0]} to {vals[-1]}">'
+            f'<polyline points="{pts}" fill="none" stroke="currentColor" stroke-width="2"/></svg>')
+
+
+def eco_collisions(fam):
+    """Pairs of intents in different skills that share sentences: [((repo, intent), (repo, intent), [sentences])]."""
+    _, owners = sentence_index(fam)
+    pairs = defaultdict(list)
+    for s, who in owners.items():
+        who = sorted(who)
+        for i, a in enumerate(who):
+            for b in who[i + 1:]:
+                if a[0] != b[0]:
+                    pairs[(a, b)].append(s)
+    return sorted(pairs.items(), key=lambda x: (-len(x[1]), x[0]))
+
+
+def eco_channels(fam):
+    """For each channel: what it installs, and where the installed version's requirements don't fit."""
+    out = {}
+    for c in fam.channels:
+        installed, odd, held, waiting = 0, [], [], 0
+        for name, r in fam.repos.items():
+            x = channel_check(fam, r).get(c)
+            if not x or not x["in"]:
+                continue
+            installed += 1
+            if x["where"] == "older":
+                odd.append((name, x))
+            elif x["clash"] and x["where"] == "inside":
+                held.append((name, x))
+            elif x["where"] == "newer":
+                waiting += 1
+        out[c] = (installed, odd, held, waiting)
+    return out
+
+
+def eco_specs(fam):
+    """Per OVOS specification: its topics, the repos using the ovos.* names and those still on the old ones."""
+    specs = defaultdict(lambda: {"topics": set(), "new": set(), "old": set()})
+    whole = lambda s: (s or "–").split(" §")[0].strip()
+    for topic, info in fam.spec_topics.items():
+        specs[whole(info.get("spec"))]["topics"].add(topic)
+    for name, r in fam.repos.items():
+        for m in set(r["emits"]) | set(r["listens"]):
+            if m in fam.spec_topics:
+                specs[whole(fam.spec_topics[m].get("spec"))]["new"].add(name)
+            elif m in fam.modern:
+                specs[whole((fam.spec_of(m) or {}).get("spec"))]["old"].add(name)
+    return dict(sorted(specs.items()))
+
+
+def eco_data(fam):
+    """Messages whose data keys in the code and in their description don't agree."""
+    out = []
+    for m in sorted(fam.msgs):
+        keys, documented = fam.data(m)
+        if not keys or not documented:
+            continue
+        sent_only = sorted(set(keys) - set(documented))
+        doc_only = sorted(set(documented) - set(keys))
+        if sent_only or doc_only:
+            out.append((m, sent_only, doc_only))
+    return out
+
+
+def eco_languages(fam):
+    """For each language: repos that speak it, and how many of the skills' intents it covers."""
+    repos, intents = defaultdict(int), defaultdict(int)
+    total = 0
+    for r in fam.repos.values():
+        for l in r["locale"]["languages"]:
+            repos[l] += 1
+        for intent, langs in (r["locale"]["intent_files"] or {}).items():
+            total += 1
+            for l in langs:
+                intents[l] += 1
+    return sorted(repos.items(), key=lambda x: (-x[1], x[0])), intents, total
+
+
+def ecosystem_page(fam):
+    b = ["<h1>The ecosystem</h1>",
+         f"<p>{S['the_family'][0].upper() + S['the_family'][1:]} as a whole: where skills share sentences, what each OVOS "
+         "channel installs and where it doesn't fit, how far the move to OpenVoiceOS' specifications has come, "
+         "message data that doesn't match its description, the languages, and the numbers night by night.</p>",
+         '<ul class="toc"><li><a href="#collisions">Shared sentences</a></li><li><a href="#channels">Channels</a></li>'
+         '<li><a href="#specs">Specifications</a></li><li><a href="#data">Message data</a></li>'
+         '<li><a href="#languages">Languages</a></li><li><a href="#timelines">Night by night</a></li></ul>']
+
+    pairs = eco_collisions(fam)
+    b.append(f'<h2 id="collisions">Shared sentences ({len(pairs)})</h2>'
+             "<p>Two intents in different skills that match the very same English sentence (slots count as alike; "
+             "sentences with fewer than two real words are left out). Which one answers then depends on the "
+             "pipeline's order and on how sure each matcher is – worth a look by both skills' authors.</p>")
+    if pairs:
+        rows = "".join(
+            f'<tr><td><a href="c-{esc(a[0])}.html#sentences">{esc(a[0])}</a> <code>{esc(a[1])}</code></td>'
+            f'<td><a href="c-{esc(c[0])}.html#sentences">{esc(c[0])}</a> <code>{esc(c[1])}</code></td>'
+            f'<td>{len(ss)}</td><td>“{esc(ss[0])}”' + (f" <span class=meta>+{len(ss) - 1}</span>" if len(ss) > 1 else "") + "</td></tr>"
+            for (a, c), ss in pairs[:150])
+        b.append(f"<table><tr><th>Skill and intent</th><th>Shares with</th><th>Sentences</th><th>For example</th></tr>{rows}</table>"
+                 + (f'<p class="meta">The 150 with most sentences in common, of {len(pairs)}.</p>' if len(pairs) > 150 else ""))
+
+    if fam.channels:
+        b.append('<h2 id="channels">What each channel installs</h2>'
+                 "<p>From OpenVoiceOS' constraints files, read from the version numbers – nothing is installed. "
+                 "<b>Held back</b>: the channel's range lets today's version in, but what it asks for doesn't fit the "
+                 "versions the same channel pins, so an install gets an older release from the range. "
+                 "<b>Ahead</b>: today's code is past the channel's range, as it should be between releases. "
+                 "<b>Odd</b>: the channel asks for a newer version than the code has.</p>")
+        eco = eco_channels(fam)
+        rows = []
+        for c, (n, odd, held, waiting) in eco.items():
+            rows.append(f'<tr><th><a href="{esc(fam.channels[c]["url"])}">{esc(c)}</a></th><td>{n} repos</td>'
+                        f'<td>{"<span class=note>" + str(len(held)) + "</span>" if held else "<span class=ok>0</span>"}</td>'
+                        f'<td>{waiting}</td>'
+                        f'<td>{"<span class=warn>" + str(len(odd)) + "</span>" if odd else "<span class=ok>0</span>"}</td></tr>')
+        b.append("<table><tr><th>Channel</th><th>Installs</th><th>Held back</th><th>Ahead</th><th>Odd</th></tr>" + "".join(rows) + "</table>")
+        for c, (n, odd, held, waiting) in eco.items():
+            for label, items in (("held back", held), ("odd", odd)):
+                if items:
+                    b.append(f"<details><summary>{esc(c)}: {len(items)} {label}</summary><ul>" + "".join(
+                        f'<li><a href="c-{esc(name)}.html#channels">{esc(name)}</a> <code>{esc(x["range"])}</code>: '
+                        + ("; ".join(f"needs <code>{esc(pkg)}{esc(want)}</code>, pins <code>{esc(pin)}</code>" for pkg, want, pin in x["clash"])
+                           or "today's version is older than the channel asks for") + "</li>" for name, x in items) + "</ul></details>")
+
+    specs = eco_specs(fam)
+    if specs:
+        rows = "".join(
+            f'<tr><td>{esc(sp)}</td><td>{len(v["topics"])}</td><td>{len(v["new"])}</td>'
+            f'<td>{"<span class=note>" + str(len(v["old"])) + "</span>" if v["old"] else "<span class=ok>0</span>"}</td>'
+            f'<td>{bar(len(v["new"]), len(v["new"] | v["old"]))}</td></tr>' for sp, v in specs.items())
+        b.append('<h2 id="specs">OpenVoiceOS\' specifications</h2>'
+                 "<p>Each specification ovos-spec-tools knows, its bus topics, the repos that use them by their "
+                 "<code>ovos.*</code> name, and those still on the Mycroft-era name (bridged by ovos-bus-client, so "
+                 "they work – but the old names are on their way out). A repo can be in both columns.</p>"
+                 f"<table><tr><th>Spec</th><th>Topics</th><th>Repos on the new names</th><th>… on old names</th><th>Moved</th></tr>{rows}</table>")
+        old = defaultdict(set)
+        for name, r in fam.repos.items():
+            for m in set(r["emits"]) | set(r["listens"]):
+                if m in fam.modern:
+                    old[name].add(m)
+        if old:
+            b.append("<details><summary>The repos still on old names</summary><ul>" + "".join(
+                f'<li><a href="c-{esc(n)}.html#migration">{esc(n)}</a>: ' + ", ".join(f"<code>{esc(m)}</code>" for m in sorted(ms)) + "</li>"
+                for n, ms in sorted(old.items(), key=lambda x: (-len(x[1]), x[0]))) + "</ul></details>")
+
+    data = eco_data(fam)
+    b.append(f'<h2 id="data">Message data ({len(data)})</h2>'
+             "<p>Messages whose data keys in the code (what is put into <code>data</code> when it is sent) and in "
+             "their description (a <code>docs/bus.yaml</code> or OpenVoiceOS' message spec) don't agree. A key only "
+             "in the code is undocumented; a key only in the description may be gone – or set where the atlas "
+             "can't see it.</p>")
+    if data:
+        rows = "".join(
+            f'<tr><td>{msg_link(fam, m)}</td><td>{", ".join("<code>" + esc(k) + "</code>" for k in a) or ""}</td>'
+            f'<td>{", ".join("<code>" + esc(k) + "</code>" for k in d) or ""}</td></tr>' for m, a, d in data[:200])
+        b.append(f"<table><tr><th>Message</th><th>Sent, not described</th><th>Described, not seen sent</th></tr>{rows}</table>")
+
+    langs, intents, total = eco_languages(fam)
+    if langs:
+        rows = "".join(
+            f'<tr><td><code>{esc(l)}</code></td><td>{n}</td><td>{intents.get(l, 0)}</td><td>{bar(intents.get(l, 0), total)}</td></tr>'
+            for l, n in langs)
+        b.append('<h2 id="languages">Languages</h2>'
+                 f"<p>Each language the repos' <code>locale/</code> folders have, the repos that have it, and how many "
+                 f"of the {total} skill intents can be said in it.</p>"
+                 '<p><input type="search" class="filter" id="langfilter" placeholder="Filter: da, de-DE …" aria-label="Filter languages"></p>'
+                 f'<table id="langs"><tr><th>Language</th><th>Repos</th><th>Intents</th><th>Of all intents</th></tr>{rows}</table>'
+                 """<script>(function(){var f=document.getElementById("langfilter");f.addEventListener("input",function(){
+var q=f.value.trim().toLowerCase();document.querySelectorAll("#langs tr").forEach(function(tr,i){if(i)tr.hidden=q&&tr.cells[0].textContent.toLowerCase().indexOf(q)<0;});});})();</script>""")
+
+    lines = HIST.get("stats") or []
+    b.append('<h2 id="timelines">Night by night</h2>')
+    if lines:
+        what = [("repos", "Repos"), ("messages", "Bus messages"), ("warn", "Health findings to fix"),
+                ("lint_errors", "ovos-spec-lint errors"), ("legacy", "Old names still used"),
+                ("languages", "Languages")]
+        rows = "".join(
+            f'<tr><th>{label}</th><td>{lines[-1].get(k, "")}</td><td>{spark([l.get(k) for l in lines])}</td></tr>'
+            for k, label in what if any(k in l for l in lines))
+        b.append(f'<p>Since {esc(lines[0]["date"])}, from <a href="data/stats.json">data/stats.json</a>; what changed is on '
+                 f'<a href="changes.html">Changes</a>.</p><table><tr><th></th><th>Tonight</th><th>Over the nights</th></tr>{rows}</table>')
+    else:
+        b.append('<p class="meta">The numbers are kept from the first night the history is on.</p>')
+    return "\n".join(b)
+
+
+def bar(n, total):
+    pct = round(100 * n / total) if total else 0
+    return f'<span class="bar"><span style="width:{pct}%"></span></span> <span class="meta">{pct}%</span>'
 
 
 # ----------------------------------------------------------------------------- night by night
@@ -1602,6 +1812,7 @@ def write_history(fam, n):
     numbers["warn"] = sum(s["warn"] for s in snap.values())
     numbers["lint_errors"] = sum(s["lint"][0] for s in snap.values())
     lines = history.stats(history.fetch(base, "stats.json"), date, numbers)
+    HIST["stats"] = lines
     (SITE / "data").mkdir(exist_ok=True)
     for name, data in (("snapshot.json", snap), ("changes.json", nights), ("stats.json", lines)):
         (SITE / "data" / name).write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -2477,6 +2688,7 @@ def main():
         write(f"bus-{slug(space)}.html", page(space, namespace_page(fam, space, msgs), "bus.html", nav, fam.made))
     write("settings.html", page("Settings and configuration", settings_page(fam), "settings.html", nav, fam.made))
     write("health.html", page("Health", health_page(fam), "health.html", nav, fam.made))
+    write("ecosystem.html", page("The ecosystem", ecosystem_page(fam), "ecosystem.html", nav, fam.made))
     if S["history"]:
         write("changes.html", page("Changes", changes_page(fam), "changes.html", nav, fam.made))
     write("search.html", page("Search", search_page(), "search.html", nav, fam.made))
