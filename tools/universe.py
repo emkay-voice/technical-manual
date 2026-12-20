@@ -137,13 +137,22 @@ def make(fam, kind_of, panel):
         nodes.append(node)
     edges = [[a, b, "b", n] for (a, b), n in sorted(pairs.items())]
     edges += [[a, b, "r", 1] for a, b in runs]
-    edges += [[a, b, "u", 1] for a, b in sorted(set(uses)) if (min(a, b), max(a, b)) not in pairs]
-    layout(nodes, edges)
+    edges += [[a, b, "u", 1] for a, b in sorted(set(uses))]
+    layout(nodes, [e for e in edges if e[2] != "u" or (min(e[0], e[1]), max(e[0], e[1])) not in pairs])
+    # the dependency view: what is built on what (pyproject.toml), laid out on its own – x2, y2
+    used = defaultdict(int)
+    for a, b in set(uses):
+        used[b] += 1
+    for i, x in enumerate(nodes):
+        x["u"] = used[i]
+    for i in sorted((i for i in used if used[i]), key=lambda i: -used[i])[:12]:
+        nodes[i]["hd"] = 1
+    layout(nodes, [[a, b, "d", 1] for a, b in sorted(set(uses))], keys=("x2", "y2"))
     return {"families": [{"name": f, "color": c} for f, c in FAMILIES], "owners": owners,
             "channels": list(getattr(fam, "channels", None) or {}), "nodes": nodes, "edges": edges}
 
 
-def layout(nodes, edges, steps=700):
+def layout(nodes, edges, steps=700, keys=("x", "y")):
     """A force layout in the manner of ForceAtlas2: points push each other away in proportion to how
     linked they are (so the services spread their clouds), lines pull logarithmically, and each family
     is drawn towards its own side of a circle – a service towards the families of the plugins that run in
@@ -179,7 +188,7 @@ def layout(nodes, edges, steps=700):
         remap[idx] = np.arange(len(idx))
         p = pos[idx]
         e = np.array([(remap[a], remap[b]) for a, b, *_ in edges], int)
-        strength = {"b": 1.0, "r": 3.0, "u": 0.4}
+        strength = {"b": 1.0, "r": 3.0, "u": 0.4, "d": 1.5}
         w = np.array([strength[t] * (1 + math.log1p(c) / 2 if t == "b" else 1) for _, _, t, c in edges])
         mass = deg[idx] + 1
         goal = centre[idx] * 0.8
@@ -211,7 +220,7 @@ def layout(nodes, edges, steps=700):
     span = max(hi - lo) or 1
     pos = (pos - lo) / span * 1000
     for x, (px, py) in zip(nodes, pos):
-        x["x"], x["y"] = round(float(px), 1), round(float(py), 1)
+        x[keys[0]], x[keys[1]] = round(float(px), 1), round(float(py), 1)
 
 
 def chips(data):
@@ -239,6 +248,10 @@ CSS = """
 .u-fam i { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; vertical-align:0; }
 .u-fam span { color:var(--muted); }
 .u-fam[aria-pressed=false] { opacity:.38; }
+.u-mode { display:inline-flex; border:1px solid var(--line); border-radius:999px; overflow:hidden; }
+.u-bar .u-mode button { border:0; border-radius:0; padding:4px 13px; }
+.u-bar .u-mode button[aria-pressed=true] { background:var(--accent); color:#05070a; }
+.u-says { margin:6px 0 0; }
 .u-stage { position:relative; height:min(78vh, 760px); border:1px solid var(--line); border-radius:12px; overflow:hidden;
   background:radial-gradient(circle at 50% 50%, #0d1520 0%, #05070a 70%); touch-action:none; }
 .universe:fullscreen .u-stage { height:calc(100vh - 130px); }
@@ -262,16 +275,23 @@ JS = r"""<script>
   var stage = sec.querySelector(".u-stage"), cv = stage.querySelector("canvas"), ctx = cv.getContext("2d");
   var tip = stage.querySelector(".u-tip"), info = stage.querySelector(".u-info"), hint = stage.querySelector(".u-hint");
   var D, N, E, adj = [], fams, W = 0, H = 0, dpr = 1;
-  var view = {s: 1, x: 0, y: 0}, off = {}, owner = "", chan = "", types = {b: true, r: true, u: false};
+  var view = {s: 1, x: 0, y: 0}, off = {}, owner = "", chan = "", types = {b: true, r: true, u: false}, mode = "bus";
   var hover = -1, sel = -1, active = false;
 
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
     return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); }
   function shown(i) { var n = N[i]; return !off[n.f] && (owner === "" || String(n.o) === owner) && (chan === "" || !!(n.c && n.c[chan])); }
-  function edgeOn(e) { return types[e[2]] && shown(e[0]) && shown(e[1]); }
-  function rad(n) { return (n.h ? 7 : 3.4) + Math.min(9, Math.sqrt(n.b) * (n.h ? 0.8 : 0.6)); }
-  function sx(n) { return n.x * view.s + view.x; }
-  function sy(n) { return n.y * view.s + view.y; }
+  // two views: who talks to whom over the bus, and what is built on what
+  function X(n) { return mode === "deps" ? n.x2 : n.x; }
+  function Y(n) { return mode === "deps" ? n.y2 : n.y; }
+  function hub(n) { return mode === "deps" ? !!n.hd : !!n.h; }
+  function edgeOn(e) { return (mode === "deps" ? e[2] === "u" : types[e[2]]) && shown(e[0]) && shown(e[1]); }
+  function rad(n) {
+    var k = mode === "deps" ? (n.u || 0) * 2 : n.b;
+    return (hub(n) ? 7 : 3.4) + Math.min(9, Math.sqrt(k) * (hub(n) ? 0.8 : 0.6));
+  }
+  function sx(n) { return X(n) * view.s + view.x; }
+  function sy(n) { return Y(n) * view.s + view.y; }
   function r(n) { return Math.max(2.6, rad(n) * Math.pow(view.s, 0.45)); }
 
   function size() {
@@ -282,7 +302,7 @@ JS = r"""<script>
   function fit() {
     var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
     N.forEach(function (n, i) { if (!shown(i)) return;
-      x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y); x1 = Math.max(x1, n.x); y1 = Math.max(y1, n.y); });
+      x0 = Math.min(x0, X(n)); y0 = Math.min(y0, Y(n)); x1 = Math.max(x1, X(n)); y1 = Math.max(y1, Y(n)); });
     if (x0 > x1) { x0 = y0 = 0; x1 = y1 = 1000; }
     var pad = 40;
     view.s = Math.min((W - 2 * pad) / Math.max(1, x1 - x0), (H - 2 * pad) / Math.max(1, y1 - y0));
@@ -299,16 +319,16 @@ JS = r"""<script>
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, W, H);
     var focus = sel >= 0 ? sel : hover, near = focus >= 0 ? neighbours(focus) : null;
-    var style = {b: "rgba(34,167,240,", r: null, u: "rgba(160,172,190,"};
+    var style = {b: "rgba(34,167,240,", r: null, u: mode === "deps" ? "rgba(255,179,71," : "rgba(160,172,190,"};
     // the edges, faint, then the focused repo's on top
-    ["u", "b", "r"].forEach(function (t) {
-      if (!types[t]) return;
+    (mode === "deps" ? ["u"] : ["u", "b", "r"]).forEach(function (t) {
+      if (mode !== "deps" && !types[t]) return;
       E.forEach(function (e) {
         if (e[2] !== t || !edgeOn(e)) return;
         var a = N[e[0]], b = N[e[1]], lit = near && (e[0] === focus || e[1] === focus);
-        if (near && !lit) { ctx.globalAlpha = 0.025; } else { ctx.globalAlpha = lit ? 0.85 : (t === "b" ? Math.min(0.35, 0.07 + e[3] * 0.01) : t === "r" ? 0.16 : 0.08); }
+        if (near && !lit) { ctx.globalAlpha = 0.025; } else { ctx.globalAlpha = lit ? 0.85 : (t === "b" ? Math.min(0.35, 0.07 + e[3] * 0.01) : t === "r" ? 0.16 : mode === "deps" ? 0.13 : 0.08); }
         ctx.strokeStyle = t === "r" ? fams[a.f].color : style[t] + "1)";
-        ctx.lineWidth = lit ? 1.6 : (t === "b" ? Math.min(2.5, 0.5 + Math.log(1 + e[3]) * 0.35) : 0.6);
+        ctx.lineWidth = lit ? 1.6 : (t === "b" ? Math.min(2.5, 0.5 + Math.log(1 + e[3]) * 0.35) : mode === "deps" ? 0.8 : 0.6);
         ctx.beginPath(); ctx.moveTo(sx(a), sy(a)); ctx.lineTo(sx(b), sy(b)); ctx.stroke();
       });
     });
@@ -319,19 +339,19 @@ JS = r"""<script>
       var x = sx(n), y = sy(n), rr = r(n);
       if (x < -20 || y < -20 || x > W + 20 || y > H + 20) return;
       ctx.globalAlpha = near && !near[i] ? 0.18 : 1;
-      ctx.fillStyle = n.h ? "#0b1119" : fams[n.f].color;
+      ctx.fillStyle = hub(n) ? "#0b1119" : fams[n.f].color;
       ctx.beginPath(); ctx.arc(x, y, rr, 0, 6.2832); ctx.fill();
-      if (n.h) { ctx.lineWidth = 2.2; ctx.strokeStyle = fams[0].color; ctx.stroke(); }
+      if (hub(n)) { ctx.lineWidth = 2.2; ctx.strokeStyle = mode === "deps" ? "#ffb347" : fams[0].color; ctx.stroke(); }
       if (i === focus) { ctx.lineWidth = 2; ctx.strokeStyle = "#fff"; ctx.beginPath(); ctx.arc(x, y, rr + 3, 0, 6.2832); ctx.stroke(); }
-      if (n.h || (near && near[i]) || rr > 7.5) labels.push([n, x, y, rr, near && !near[i]]);
+      if (hub(n) || (near && near[i]) || rr > 7.5) labels.push([n, x, y, rr, near && !near[i]]);
     });
     ctx.font = "12px system-ui, sans-serif"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
     labels.forEach(function (l) {
       var n = l[0], name = n.n.replace(/^ovos-/, "");
       ctx.globalAlpha = l[4] ? 0.3 : 1;
-      ctx.font = (n.h ? "600 13px" : "12px") + " system-ui, sans-serif";
+      ctx.font = (hub(n) ? "600 13px" : "12px") + " system-ui, sans-serif";
       ctx.lineWidth = 3.5; ctx.strokeStyle = "rgba(5,7,10,.9)"; ctx.strokeText(name, l[1] + l[3] + 4, l[2]);
-      ctx.fillStyle = n.h ? "#fff" : "#c7d0dc"; ctx.fillText(name, l[1] + l[3] + 4, l[2]);
+      ctx.fillStyle = hub(n) ? "#fff" : "#c7d0dc"; ctx.fillText(name, l[1] + l[3] + 4, l[2]);
     });
     ctx.globalAlpha = 1;
   }
@@ -348,11 +368,12 @@ JS = r"""<script>
     return best;
   }
   function partners(i) {
-    var out = {b: [], r: [], u: [], hosted: []};
+    var out = {b: [], r: [], u: [], on: [], by: [], hosted: []};
     (adj[i] || []).forEach(function (k) {
       var e = E[k], j = e[0] === i ? e[1] : e[0];
       if (!shown(j)) return;
       if (e[2] === "r") (e[0] === i ? out.r : out.hosted).push([j, 1]);
+      else if (e[2] === "u") (e[0] === i ? out.on : out.by).push([j, 1]);
       else out[e[2]].push([j, e[3]]);
     });
     out.b.sort(function (a, b) { return b[1] - a[1]; });
@@ -376,7 +397,8 @@ JS = r"""<script>
     if (p.r.length) h.push("<h4>Runs in</h4>" + list(p.r));
     if (p.b.length) h.push("<h4>Talks over the bus with " + p.b.length + "</h4>" + list(p.b));
     if (p.hosted.length) h.push("<h4>Runs " + p.hosted.length + " plugins and skills</h4>" + list(p.hosted, 24));
-    if (p.u.length) h.push("<h4>Built on / used by</h4>" + list(p.u));
+    if (p.on.length) h.push("<h4>Built on " + p.on.length + "</h4>" + list(p.on));
+    if (p.by.length) h.push("<h4>Used by " + p.by.length + "</h4>" + list(p.by, 24));
     h.push('<p><a data-p="' + esc(n.n) + '">Its page: messages, settings, code →</a></p>');
     info.innerHTML = h.join("");
     info.querySelectorAll("a[data-p]").forEach(function (a) { a.href = "c-" + encodeURIComponent(a.dataset.p) + ".html"; });
@@ -387,7 +409,7 @@ JS = r"""<script>
   function centre(i) {
     var n = N[i];
     view.s = Math.max(view.s, 1.6);
-    view.x = W / 2 - n.x * view.s; view.y = H / 2 - n.y * view.s;
+    view.x = W / 2 - X(n) * view.s; view.y = H / 2 - Y(n) * view.s;
   }
 
   // moving, zooming, pointing
@@ -430,7 +452,7 @@ JS = r"""<script>
     if (i >= 0) {
       var n = N[i];
       tip.innerHTML = "<b>" + esc(n.n) + "</b><br>" + esc(n.k) + " · " + esc(D.owners[n.o]) +
-        (n.d ? "<br>" + esc(n.d) : "") + (chan && n.c && n.c[chan] ? "<br>" + esc(chan) + ": <code>" + esc(n.c[chan]) + "</code>" : "") + (n.b ? "<br><span class=\"meta\">talks over the bus with " + n.b + "</span>" : "");
+        (n.d ? "<br>" + esc(n.d) : "") + (mode === "deps" && n.u ? "<br><span class=\"meta\">" + n.u + " repos here are built on it</span>" : "") + (chan && n.c && n.c[chan] ? "<br>" + esc(chan) + ": <code>" + esc(n.c[chan]) + "</code>" : "") + (n.b ? "<br><span class=\"meta\">talks over the bus with " + n.b + "</span>" : "");
       tip.hidden = false;
       tip.style.left = Math.min(p[0] + 14, W - 310) + "px"; tip.style.top = Math.min(p[1] + 14, H - 90) + "px";
     } else tip.hidden = true;
@@ -484,6 +506,18 @@ JS = r"""<script>
     c.addEventListener("change", function () { types[c.dataset.e] = c.checked; redraw(); });
   });
   sec.querySelector("#u-fit").addEventListener("click", function () { fit(); redraw(); });
+  sec.querySelectorAll("[data-mode]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      mode = b.dataset.mode;
+      sec.querySelectorAll("[data-mode]").forEach(function (o) { o.setAttribute("aria-pressed", o === b ? "true" : "false"); });
+      sec.querySelectorAll(".u-lines").forEach(function (l) { l.hidden = mode === "deps"; });
+      sec.querySelector(".u-says").textContent = mode === "deps" ?
+        "What is built on what (pyproject.toml): the ringed points are what most repos here depend on." :
+        "Who talks to whom over the bus; the ringed points are the services, each plugin by the one it runs in.";
+      if (sel >= 0) { centre(sel); show(sel); } else fit();
+      redraw();
+    });
+  });
   sec.querySelector("#u-in").addEventListener("click", function () { zoom(1.4, W / 2, H / 2); });
   sec.querySelector("#u-out").addEventListener("click", function () { zoom(1 / 1.4, W / 2, H / 2); });
   sec.querySelector("#u-full").addEventListener("click", function () {
@@ -527,9 +561,11 @@ def html(data):
             '<datalist id="u-names"></datalist>'
             '<select id="u-owner" aria-label="Owner"><option value="">Every owner</option></select>'
             '<select id="u-chan" aria-label="OVOS channel"><option value="">Every repo, any version</option></select>'
-            '<label><input type="checkbox" data-e="b" checked> bus messages</label>'
-            '<label><input type="checkbox" data-e="r" checked> runs in</label>'
-            '<label><input type="checkbox" data-e="u"> built on</label>'
+            '<span class="u-mode"><button type="button" data-mode="bus" aria-pressed="true">Bus</button>'
+            '<button type="button" data-mode="deps" aria-pressed="false">Dependencies</button></span>'
+            '<label class="u-lines"><input type="checkbox" data-e="b" checked> bus messages</label>'
+            '<label class="u-lines"><input type="checkbox" data-e="r" checked> runs in</label>'
+            '<label class="u-lines"><input type="checkbox" data-e="u"> built on</label>'
             '<button type="button" id="u-out" aria-label="Zoom out">−</button>'
             '<button type="button" id="u-in" aria-label="Zoom in">+</button>'
             '<button type="button" id="u-fit">Fit</button>'
@@ -539,6 +575,8 @@ def html(data):
             'between them and the services they run in"></canvas><div class="u-tip" hidden></div>'
             '<aside class="u-info" hidden></aside>'
             '<div class="u-hint" hidden>Click the map, then scroll to zoom – or use + and −</div></div>'
+            '<p class="u-says meta">Who talks to whom over the bus; the ringed points are the services, '
+            'each plugin by the one it runs in.</p>'
             f'<p class="meta">{len(data["nodes"])} repos, {n_bus} pairs that talk over the bus. The services are the '
             'ringed points; each plugin sits by the one it runs in. Drag to move, scroll or pinch to zoom, click a repo '
             'to see who it talks to. Click a family to hide it, double-click to see only it. '
