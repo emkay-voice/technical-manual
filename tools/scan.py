@@ -1080,6 +1080,80 @@ def klondike_repos(url, have):
     return out
 
 
+def pypi_norm(pkg):
+    return re.sub(r"[-_.]+", "-", (pkg or "").lower())
+
+
+def pypi_ask(pkg):
+    """What PyPI has of a package now: {"on", "stable", "latest", "date"}; on=False when PyPI doesn't know
+    it, None when PyPI could not be asked."""
+    import urllib.error
+    import urllib.request
+    try:
+        req = urllib.request.Request(f"https://pypi.org/pypi/{pkg}/json", headers={"User-Agent": "ovos-atlas"})
+        with urllib.request.urlopen(req, timeout=20) as f:
+            data = json.load(f)
+    except urllib.error.HTTPError as e:
+        return {"on": False} if e.code == 404 else None
+    except (OSError, ValueError):
+        return None
+    stable = data["info"]["version"]
+    newest = None
+    for text, files in (data.get("releases") or {}).items():
+        if not files or all(x.get("yanked") for x in files):
+            continue
+        key = version_key(text)
+        if key and (newest is None or key > newest[0]):
+            newest = (key, text)
+    files = (data.get("releases") or {}).get(stable) or []
+    return {"on": True, "stable": stable, "latest": newest[1] if newest else stable,
+            "date": (files[0].get("upload_time_iso_8601") or "")[:10] if files else None,
+            "yanked": bool(files) and all(x.get("yanked") for x in files)}
+
+
+def version_key(v):
+    m = re.match(r"v?(\d+(?:\.\d+)*)(?:[-_.]?(a|b|rc|c|dev|post)[-_.]?(\d*))?$", str(v).strip().lower())
+    if not m:
+        return None
+    rel = tuple(int(x) for x in m.group(1).split("."))[:6]
+    rel += (0,) * (6 - len(rel))
+    return rel + ({"dev": -1, "a": 0, "b": 1, "rc": 2, "c": 2, "post": 4}.get(m.group(2), 3), int(m.group(3) or 0))
+
+
+def pypi(repos, jobs=16):
+    """Each repo's package on PyPI. OVOS Klondike Mercantile asks PyPI about every package it lists every
+    three hours, so its answer is taken first (one source, never two answers); PyPI itself is asked only
+    about the packages Klondike doesn't list. Sets r["pypi"] = {"on", "stable", "latest", "from", …}."""
+    known = {}
+    url = SOURCES.get("klondike")
+    if url:
+        import urllib.request
+        try:
+            with urllib.request.urlopen(url, timeout=60) as f:
+                items = json.load(f)
+            for x in items:
+                if x.get("package_name") and x.get("on_pypi") is not None:
+                    known[pypi_norm(x["package_name"])] = {
+                        "on": bool(x.get("on_pypi")), "stable": x.get("pypi_version"),
+                        "latest": x.get("pypi_latest") or x.get("pypi_version"), "from": "klondike"}
+        except (OSError, ValueError) as e:
+            print(f"Klondike's PyPI versions can't be read: {e}", file=sys.stderr)
+    ask = sorted({(r.get("pyproject") or {}).get("package") for r in repos} - {None, ""},
+                 key=str.lower)
+    ask = [pkg for pkg in ask if pypi_norm(pkg) not in known or not known[pypi_norm(pkg)]["on"]]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(jobs) as pool:
+        for pkg, got in zip(ask, pool.map(pypi_ask, ask)):
+            if got is not None:
+                known[pypi_norm(pkg)] = got | {"from": "pypi"}
+    for r in repos:
+        pkg = (r.get("pyproject") or {}).get("package")
+        if pkg and pypi_norm(pkg) in known:
+            r["pypi"] = known[pypi_norm(pkg)]
+    asked = sum(1 for r in repos if (r.get("pypi") or {}).get("from") == "pypi")
+    print(f"PyPI: {sum(1 for r in repos if r.get('pypi'))} packages known ({asked} asked PyPI itself)", file=sys.stderr)
+
+
 def sources():
     """The repos to read, from sources.yaml: whole orgs (minus skip), extra repos and Klondike's list."""
     out = []
@@ -1240,6 +1314,7 @@ def main():
         if r["full"].lower() in on_localize:
             r["localize"] = on_localize[r["full"].lower()]
 
+    pypi(repos)
     pages = message_spec(repos, args.dir)
     catalog = {"made": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
                "repos": sorted(repos, key=lambda r: r["name"].lower())}

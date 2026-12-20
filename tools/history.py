@@ -67,6 +67,15 @@ def diff(prev, cur):
             ra, rb = (a.get("channels") or {}).get(ch), (b.get("channels") or {}).get(ch)
             if ra != rb:
                 add(full, name, "channel", f"OVOS {ch}: {ra or 'not in it'} → {rb or 'not in it'}")
+        pa, pb = a.get("pypi"), b.get("pypi")
+        if pb and "pypi" in a and pa != pb:
+            if not pa:
+                add(full, name, "pypi", f"now on PyPI: {pb[1]}")
+            else:
+                if pb[0] != pa[0]:
+                    add(full, name, "pypi", f"released on PyPI: {pb[0]} (was {pa[0]})")
+                if pb[1] != pa[1] and pb[1] != pb[0]:
+                    add(full, name, "pypi", f"pre-release on PyPI: {pb[1]}")
         if a.get("languages") != b.get("languages") and b.get("languages") is not None:
             add(full, name, "languages", f"languages: {a.get('languages') or 0} → {b['languages']}")
     return out

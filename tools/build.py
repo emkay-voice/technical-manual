@@ -957,8 +957,12 @@ def component_page(fam, r):
                      f'<a href="{GH}{esc(r["full"])}/commit/{esc(r.get("commit"))}"><code>{esc((r.get("commit") or "")[:7])}</code></a>'
                      f' ({esc(r.get("date"))})')]
     if p.get("package"):
+        py = r.get("pypi") or {}
         rows.append(("Package", f'<a href="https://pypi.org/project/{esc(p["package"])}/"><code>{esc(p["package"])}</code></a>'
-                                f'{" " + esc(p["version"]) if p.get("version") else ""}'))
+                                f'{" " + esc(p["version"]) if p.get("version") else ""}'
+                                + (f' · on PyPI: stable <code>{esc(py.get("stable"))}</code>, newest <code>{esc(py.get("latest"))}</code>'
+                                   if py.get("on") else (' · <span class="warn">not on PyPI</span>' if py else "")
+                                   ) + ' – <a href="#channels">more</a>'))
     if fam.channels:
         chans = fam.channels_of(r)
         rows.append(("OVOS channels", " · ".join(
@@ -1162,6 +1166,26 @@ def split_req(req):
     return norm(name), rest
 
 
+def pypi_state(r):
+    """Today's code next to PyPI: (state, text). state: ok, unreleased, behind, missing, unknown, None."""
+    p = r["pyproject"] or {}
+    if not p.get("package"):
+        return None, ""
+    py = r.get("pypi")
+    if not py:
+        return "unknown", "PyPI could not be asked"
+    if not py.get("on"):
+        return "missing", "not on PyPI – it can't be installed with pip"
+    mine, latest = vkey(p.get("version") or ""), vkey(py.get("latest") or "")
+    if not mine or not latest:
+        return "ok", f'on PyPI: {py.get("stable")}'
+    if mine > latest:
+        return "unreleased", f'today\'s code ({p["version"]}) is newer than PyPI\'s newest ({py["latest"]}) – not released yet'
+    if mine < latest:
+        return "behind", f'PyPI has {py["latest"]}, newer than the version in the code ({p["version"]})'
+    return "ok", f'today\'s code is released ({py["latest"]})'
+
+
 def channel_check(fam, r):
     """For each OpenVoiceOS channel: is the package in it, is today's version inside its range, and can the
     repo's own requirements be installed next to the versions the channel pins? {channel: {...}}"""
@@ -1192,13 +1216,26 @@ def channel_check(fam, r):
 
 def channel_section(fam, r, chk):
     """Version drift and installability, one row a channel."""
-    if not chk:
+    if not chk and not (r["pyproject"] or {}).get("package"):
         return []
     p = r["pyproject"] or {}
     word = {"inside": '<span class="ok">today\'s version is inside</span>',
             "newer": '<span class="note">today\'s version is newer – the channel has not caught up</span>',
             "older": '<span class="warn">today\'s version is older than the channel asks for</span>'}
     rows = []
+    py, state = r.get("pypi") or {}, pypi_state(r)
+    if state[0]:
+        cls = {"ok": "ok", "unreleased": "note", "behind": "note", "missing": "warn"}.get(state[0], "meta")
+        cell = f'<span class="{cls}">{esc(state[1])}</span>'
+        if py.get("on"):
+            cell = (f'stable <code>{esc(py.get("stable"))}</code>' + (f' ({esc(py["date"])})' if py.get("date") else "")
+                    + (f' · newest, pre-releases too <code>{esc(py.get("latest"))}</code>' if py.get("latest") != py.get("stable") else "")
+                    + "<br>" + cell)
+        src = ("OVOS Klondike Mercantile, which asks PyPI every three hours" if py.get("from") == "klondike"
+               else "PyPI, tonight")
+        pkg = (r["pyproject"] or {}).get("package")
+        rows.append((f'<a href="https://pypi.org/project/{esc(pkg)}/">PyPI</a>',
+                     cell + f'<br><span class="meta">From {src}.</span>'))
     for c, x in chk.items():
         first = (f'installs <code>{esc(x["range"])}</code> · ' + word.get(x["where"], "")) if x["in"] \
             else '<span class="meta">does not install it</span>'
@@ -1211,7 +1248,7 @@ def channel_section(fam, r, chk):
         elif p.get("requires"):
             first += '<br><span class="ok">✓ its requirements fit the channel\'s pins</span>'
         rows.append((f'<a href="{esc(fam.channels[c]["url"])}">{esc(c)}</a>', first))
-    return ['<h2 id="channels">On OpenVoiceOS\' channels</h2>',
+    return ['<h2 id="channels">Released, and on OpenVoiceOS\' channels</h2>',
             f'<p>Today\'s version{" <code>" + esc(p["version"]) + "</code>" if p.get("version") else ""} next to what '
             "each channel's constraints file installs, and whether what it asks for in <code>pyproject.toml</code> "
             "can be installed next to the versions that channel pins (checked on the version numbers alone).</p>",
@@ -1396,6 +1433,12 @@ def report_card(fam, r, issues, chk):
                           "own sentences" if not clash else "intents shared", "#sentences"))
     if langs:
         tiles.append(tile("ok" if langs > 1 else "note", str(langs), "languages" if langs > 1 else "language"))
+    st, text = pypi_state(r)
+    if st:
+        tiles.append(tile({"ok": "ok", "unreleased": "note", "behind": "note", "missing": "warn"}.get(st, "none"),
+                          {"ok": "✓", "unreleased": "↑", "behind": "≠", "missing": "✗", "unknown": "?"}[st],
+                          {"ok": "on PyPI", "unreleased": "not released yet", "behind": "PyPI is ahead",
+                           "missing": "not on PyPI", "unknown": "PyPI unknown"}[st], "#channels"))
     for c, x in chk.items():
         bad = x["in"] and (x["where"] == "older" or (x["clash"] and x["where"] != "newer"))
         mark = "–" if not x["in"] else ("✗" if bad else ("↑" if x["where"] == "newer" else "✓"))
@@ -1431,6 +1474,7 @@ def snapshot(fam):
             "lint": [len(lint.get("errors") or []), len(lint.get("warnings") or [])],
             "deps": fam.deps(r), "channels": fam.channels_of(r) if fam.channels else {},
             "languages": len(r["locale"]["languages"]),
+            "pypi": [(r.get("pypi") or {}).get("stable"), (r.get("pypi") or {}).get("latest")] if (r.get("pypi") or {}).get("on") else None,
         }
     return out
 
@@ -2151,6 +2195,11 @@ def health(fam):
             out.append({"repo": repo, "what": what, "level": level, "count": len(items), "html": shown + more,
                         "items": list(items)})
 
+    for name, r in sorted(fam.repos.items()):
+        if pypi_state(r)[0] == "missing":
+            out.append({"repo": name, "what": "not on PyPI", "level": "note", "count": 1,
+                        "html": f'<code>{esc(r["pyproject"]["package"])}</code> can\'t be installed with pip; '
+                                "OpenVoiceOS' installer and Klondike's checks need it there"})
     for name, r in sorted(fam.repos.items()):
         found = (r.get("locale") or {}).get("lint") or {}
         add(name, "locale/ breaks the spec (ovos-spec-lint, errors)", found.get("errors") or [], "warn")
