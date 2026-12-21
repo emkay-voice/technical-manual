@@ -491,7 +491,7 @@ JS = r"""<script>
   // a link may pick some repos: #only=a,b,c or #set=<a JSON file {title, only}>, a #title= for them, and
   // &bare=1 for the map alone. Those stay in the address while the map is used (KEEP).
   var Q = new URLSearchParams(location.hash.slice(1)), PICK = null, PICKN = 0, BARE = Q.get("bare") === "1", KEEP = "";
-  ["only", "set", "title", "bare"].forEach(function (k) { if (Q.get(k)) KEEP += k + "=" + encodeURIComponent(Q.get(k)) + "&"; });
+  ["only", "set", "title", "bare", "turn"].forEach(function (k) { if (Q.get(k)) KEEP += k + "=" + encodeURIComponent(Q.get(k)) + "&"; });
   if (BARE) document.documentElement.classList.add("u-bare");
   function here(rest) {
     var h = (KEEP + (rest || "")).replace(/&$/, "");
@@ -851,9 +851,25 @@ JS = r"""<script>
     var first = words(text)[0];
     return !!first && (L.q || []).indexOf(first) >= 0;
   }
-  function plan(text, ch) {
-    var d = simData, M = d.msgs, out = [], best = guesses(text), top = best[0];
-    var pipe = d.pipelines[ch] || d.pipelines[""] || [];
+  // a real sentence from an OpenVoiceOS with ovos-xray (its ovos.xray.turn, in the link's #turn=): its pipeline,
+  // which stage took it and how sure it was, who answered and what was said – drawn on the map instead of guessed
+  var REAL = null;
+  function readTurn(raw) {
+    try {
+      var b = raw.replace(/-/g, "+").replace(/_/g, "/"), j = JSON.parse(decodeURIComponent(escape(atob(b + "===".slice((b.length + 3) % 4)))));
+      return j && j.heard && Array.isArray(j.stages) ? j : null;
+    } catch (e) { return null; }
+  }
+  function realTop(t) {
+    var w = t.winner || {}, st = (t.stages || []).filter(function (x) { return x.result === "match"; })[0] || {}, m = st.match || {};
+    var sid = String(w.skill_id || m.skill_id || t.speaker || ""), base = pkg(sid.split(".")[0]), i = -1;
+    N.forEach(function (n, k) { if (i < 0 && (pkg(n.n) === base || (n.p && pkg(n.p) === base))) i = k; });
+    var intent = String(m.intent || "").split(":").pop().replace(/\.intent$/, "");
+    return {i: i >= 0 ? i : null, id: sid.split(".")[0] || "a skill", intent: intent || "?", score: +(w.conf || m.conf || 0), like: null};
+  }
+  function plan(text, ch, real) {
+    var d = simData, M = d.msgs, out = [], best = real ? [] : guesses(text), top = best[0];
+    var pipe = real ? (real.pipeline || []) : (d.pipelines[ch] || d.pipelines[""] || []);
     function step(o) {
       o.nodes = (o.nodes || []).filter(function (x) { return x !== null && x !== undefined; });
       o.hops = (o.hops || []).filter(function (h) { return h[0] !== null && h[0] !== undefined && h[1] !== null && h[1] !== undefined; });
@@ -870,7 +886,7 @@ JS = r"""<script>
       nodes: [d.listener, d.stt[0]], hops: [[d.listener, d.stt[0], "in"]]});
     var both = !!(d.bridged || {})[ch];
     step({title: "Over the bus to ovos-core", text: "The text goes out on the bus – ovos-messagebus carries every message. " +
-      (both ? "ovos-bus-client sends it under its old name too, for those that still listen for that." :
+      (real ? "" : both ? "ovos-bus-client sends it under its old name too, for those that still listen for that." :
        "Here it goes under its old name, which ovos-core listens for; the ovos.* name comes with the bridge in ovos-bus-client 2.x" +
        (Object.keys(d.bridged || {}).filter(function (c) { return d.bridged[c]; }).length ? " (on OVOS " +
         Object.keys(d.bridged).filter(function (c) { return d.bridged[c]; }).join(", ") + ")" : "") + "."),
@@ -883,7 +899,13 @@ JS = r"""<script>
     var bar = {high: 0.85, medium: 0.55, low: 0.4};   // lower than padatious: a skill's adapt keywords aren't compared here
     var question = isQuestion(text);
     var tried = [], hit = null, kind = null;
-    for (var k = 0; k < pipe.length; k++) {
+    if (real) {
+      (real.stages || []).forEach(function (st) { if (hit) return; if (st.result === "match") hit = st.id; else tried.push(st.id); });
+      kind = !hit ? null : /stop/.test(hit) ? "stop" : /ocp/.test(hit) ? "ocp" : /common-query/.test(hit) ? "query" :
+             /fallback/.test(hit) ? "fallback" : "intent";
+      if (kind === "intent") top = realTop(real);
+    }
+    for (var k = 0; !real && k < pipe.length; k++) {
       var s = pipe[k], lv = /-(high|medium|low)$/.exec(s);
       if (/stop-pipeline-plugin-high$/.test(s) && isStop(text)) { hit = s; kind = "stop"; break; }
       if (/ocp-pipeline-plugin-high$/.test(s) && isPlay(text)) { hit = s; kind = "ocp"; break; }
@@ -892,7 +914,7 @@ JS = r"""<script>
       if (/fallback-pipeline-plugin-low$/.test(s)) { hit = s; kind = "fallback"; break; }
       tried.push(s);
     }
-    step({title: "The pipeline, in order", text: "ovos-core asks its pipeline plugins one by one" + (ch ? " (as OVOS " + ch + " sets them up)" : "") +
+    step({title: "The pipeline, in order", text: "ovos-core asks its pipeline plugins one by one" + (real ? " (as this OVOS has them)" : ch ? " (as OVOS " + ch + " sets them up)" : "") +
       ": " + tried.concat(hit ? [hit] : []).map(short).join(" → ") + (hit ? " ✓" : " – none takes it") + ".",
       nodes: [d.core].concat(tried.map(function (s) { return d.stages[s]; }), [d.stages[hit]]),
       hops: tried.concat(hit ? [hit] : []).map(function (s) { return [d.core, d.stages[s], "in"]; }), seq: true});
@@ -908,15 +930,18 @@ JS = r"""<script>
       step({title: "It plays", text: "The chosen stream goes to the player in ovos-audio, and you hear the music – no speech needed.",
         nodes: [d.core, d.bus, d.audio], hops: [[d.core, d.bus, "bus"], [d.bus, d.audio, "bus"]], msgs: [M.ocp_play]});
     } else if (kind === "intent") {
-      step({title: "A match", text: short(hit) + " matches " + top.id + " – its intent " + top.intent + " (most like “" + top.like +
-        "”, " + Math.round(top.score * 100) + "%)" + (/adapt/.test(hit) ? " – adapt goes by a skill's keywords, padatious by its sentences" : "") +
+      step({title: "A match", text: short(hit) + " matches " + top.id + " – its intent " + top.intent +
+        (real ? " (" + Math.round(top.score * 100) + "% sure)" : " (most like “" + top.like + "”, " + Math.round(top.score * 100) + "%)") +
+        (/adapt/.test(hit) ? " – adapt goes by a skill's keywords, padatious by its sentences" : "") +
         ". ovos-core tells everyone.",
         nodes: [d.core, d.stages[hit], d.bus], hops: [[d.core, d.bus, "bus"]], msgs: [M.matched]});
-      step({title: "To the skill", text: "ovos-core sends the intent to " + N[top.i].n + " over the bus, by its own name.",
+      var who = top.i !== null && N[top.i] ? N[top.i].n : top.id;
+      step({title: "To the skill", text: "ovos-core sends the intent to " + who + " over the bus, by its own name.",
         nodes: [d.core, d.bus, top.i], hops: [[d.core, d.bus, "bus"], [d.bus, top.i, "bus"]],
         msgs: [[top.id + ":" + top.intent, null], M.start]});
       speaker = top.i;
-      step({title: "The skill answers", text: N[top.i].n + " does what was asked and speaks its answer.",
+      step({title: "The skill answers", text: who + " does what was asked and speaks its answer" +
+        (real && real.said && real.said[0] ? ": “" + real.said[0] + "”" : "") + ".",
         nodes: [top.i, d.bus, d.audio], hops: [[top.i, d.bus, "bus"], [d.bus, d.audio, "bus"]], msgs: [M.speak, M.legacy_speak, M.complete]});
     } else if (kind === "query") {
       step({title: "A question for everyone", text: "No skill's sentences fit well enough, so " + short(hit) +
@@ -946,9 +971,10 @@ JS = r"""<script>
     var box = stage.querySelector(".u-sim"), h = [];
     h.push('<button class="u-close" aria-label="Stop following">×</button><h3>Following “' + esc(S.text) + '”</h3>');
     var li = langInfo(LANG);
-    h.push('<div class="meta">A simulation from the atlas’ data, ' + (S.ch ? "OVOS " + esc(S.ch) : "ovos-config’s defaults") +
+    if (S.real) h.push('<div class="meta">What this OpenVoiceOS did, from its x-ray (ovos-xray), drawn on the atlas’ map</div>');
+    else h.push('<div class="meta">A simulation from the atlas’ data, ' + (S.ch ? "OVOS " + esc(S.ch) : "ovos-config’s defaults") +
            (LANG !== "en-US" ? ", in " + esc(li.name) : "") + "</div>");
-    if (li && li.cover < 0.6) h.push('<div class="meta warnish">' + esc(li.name) + " has " + Math.round(li.cover * 100) +
+    if (!S.real && li && li.cover < 0.6) h.push('<div class="meta warnish">' + esc(li.name) + " has " + Math.round(li.cover * 100) +
       "% as many intents as English, so more sentences end with common query or the fallback – that says how far its translation has come.</div>");
     h.push('<div class="ctl"><button data-s="prev" aria-label="Back">◀</button><button data-s="play">' + (S.playing ? "❚❚ Pause" : "▶ Play") +
            '</button><button data-s="next" aria-label="Next">▶|</button></div><ol>');
@@ -1062,9 +1088,10 @@ JS = r"""<script>
       // the channel chosen above the map, or testing: what the installer installs, so what most run
       var ch = chan && d.pipelines[chan] ? chan : d.pipelines.testing ? "testing" : "";
       var cmpCh = sec.querySelector("#u-cmp").value;
-      S = {text: text, ch: ch, plan: plan(text, ch), k: 0, t: 0, playing: true, seen: {},
+      var real = REAL && REAL.heard && REAL.heard.text === text ? REAL : null;
+      S = {text: text, ch: ch, plan: plan(text, ch, real), real: !!real, k: 0, t: 0, playing: true, seen: {},
            cmpCh: cmpCh && cmpCh !== ch && d.pipelines[cmpCh] ? cmpCh : null};
-      S.cmp = S.cmpCh ? plan(text, S.cmpCh) : null;
+      S.cmp = S.cmpCh && !real ? plan(text, S.cmpCh) : null;
       var all = {};
       S.plan.steps.forEach(function (st) { st.nodes.forEach(function (i) { all[i] = 1; }); });
       fitTo(Object.keys(all).map(Number));
@@ -1209,6 +1236,12 @@ JS = r"""<script>
     if (want) N.forEach(function (n, i) { if (n.n === want) { centre(i); show(i); } });
     var say = /say=([^&]+)/.exec(location.hash);   // (#say=…&lang=… – the language was picked above)
     if (say) { sec.querySelector("#u-say").value = decodeURIComponent(say[1]); follow(decodeURIComponent(say[1])); }
+    REAL = Q.get("turn") ? readTurn(Q.get("turn")) : null;
+    if (REAL) {
+      if (REAL.heard.lang) pickLang(REAL.heard.lang);
+      sec.querySelector("#u-say").value = REAL.heard.text;
+      follow(REAL.heard.text);
+    }
     draw();
     if (window.ResizeObserver) new ResizeObserver(function () { size(); redraw(); }).observe(stage);
   }).catch(function () { stage.innerHTML = '<p style="padding:20px">The map can\'t be loaded – the <a href="components.html">list of components</a> has the same.</p>'; });
