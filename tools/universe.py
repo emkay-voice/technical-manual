@@ -131,6 +131,8 @@ def make(fam, kind_of, panel):
         node = {"n": n, "k": kind, "f": FAM["Core services"] if n in hubs else FAM[family_of(r, kind)],
                 "o": owners.index(owner), "h": 1 if n in hubs else 0, "d": about[:160], "b": len(degree[idx[n]]),
                 "v": p.get("version") or ""}
+        if p.get("package") and p["package"] != n:
+            node["p"] = p["package"]      # a link's #only= may name the package instead of the repo
         chans = fam.channels_of(r) if getattr(fam, "channels", None) else {}
         if chans:
             node["c"] = chans
@@ -464,6 +466,14 @@ CSS = """.u-sim .sidebyside { display:grid; grid-template-columns:1fr 1fr; gap:4
 .u-info button.u-go { background:none; border:none; color:var(--accent); padding:0; font:inherit; cursor:pointer; text-align:left; }
 .u-info .u-close { position:absolute; top:6px; right:8px; background:none; border:none; color:var(--muted); font-size:18px; cursor:pointer; }
 .u-hint { position:absolute; left:10px; bottom:8px; font-size:12px; color:var(--muted); pointer-events:none; }
+/* a link that picks some repos (#only=, #set=, #title=) – and with &bare=1 nothing but the map */
+.u-set { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:baseline; margin:0 0 10px; }
+.u-set b { font-size:21px; color:var(--ink); } .u-set .meta a { white-space:nowrap; }
+html.u-bare nav.toc, html.u-bare main > *:not(#universe), html.u-bare footer { display:none !important; }
+html.u-bare .wrap { display:block; max-width:none; margin:0; padding:0; }
+html.u-bare main { max-width:none; margin:0; padding:10px 14px 0; }
+html.u-bare .universe { margin:0; } html.u-bare .u-stage { height:calc(100vh - 175px); min-height:320px; }
+html.u-bare .universe > p.meta { display:none; }
 """
 
 JS = r"""<script>
@@ -476,10 +486,19 @@ JS = r"""<script>
   var view = {s: 1, x: 0, y: 0}, off = {}, owner = "", chan = "", types = {b: true, r: true, u: false}, mode = "bus";
   var hover = -1, sel = -1, active = false;
   var S = null, simData = null;     // the sentence being followed, and sim.json
+  // a link may pick some repos: #only=a,b,c or #set=<a JSON file {title, only}>, a #title= for them, and
+  // &bare=1 for the map alone. Those stay in the address while the map is used (KEEP).
+  var Q = new URLSearchParams(location.hash.slice(1)), PICK = null, PICKN = 0, BARE = Q.get("bare") === "1", KEEP = "";
+  ["only", "set", "title", "bare"].forEach(function (k) { if (Q.get(k)) KEEP += k + "=" + encodeURIComponent(Q.get(k)) + "&"; });
+  if (BARE) document.documentElement.classList.add("u-bare");
+  function here(rest) {
+    var h = (KEEP + (rest || "")).replace(/&$/, "");
+    return location.pathname + location.search + (h ? "#" + h : "");
+  }
 
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
     return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); }
-  function shown(i) { var n = N[i]; return !off[n.f] && (owner === "" || String(n.o) === owner) && (chan === "" || !!(n.c && n.c[chan])); }
+  function shown(i) { var n = N[i]; return (!PICK || !!PICK[i]) && !off[n.f] && (owner === "" || String(n.o) === owner) && (chan === "" || !!(n.c && n.c[chan])); }
   // two views: who talks to whom over the bus, and what is built on what
   function X(n) { return mode === "deps" ? n.x2 : n.x; }
   function Y(n) { return mode === "deps" ? n.y2 : n.y; }
@@ -545,7 +564,7 @@ JS = r"""<script>
       ctx.beginPath(); ctx.arc(x, y, rr, 0, 6.2832); ctx.fill();
       if (hub(n)) { ctx.lineWidth = 2.2; ctx.strokeStyle = mode === "deps" ? "#ffb347" : fams[0].color; ctx.stroke(); }
       if (i === focus) { ctx.lineWidth = 2; ctx.strokeStyle = "#fff"; ctx.beginPath(); ctx.arc(x, y, rr + 3, 0, 6.2832); ctx.stroke(); }
-      if (hub(n) || (near && near[i]) || rr > 7.5) labels.push([n, x, y, rr, near && !near[i]]);
+      if (hub(n) || (near && near[i]) || rr > 7.5 || (PICK && PICKN <= 60)) labels.push([n, x, y, rr, near && !near[i]]);
     });
     ctx.font = "12px system-ui, sans-serif"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
     labels.forEach(function (l) {
@@ -590,7 +609,7 @@ JS = r"""<script>
   }
   function show(i) {
     sel = i;
-    if (i < 0) { info.hidden = true; history.replaceState(null, "", location.pathname + location.search); redraw(); return; }
+    if (i < 0) { info.hidden = true; history.replaceState(null, "", here()); redraw(); return; }
     var n = N[i], p = partners(i), h = [];
     h.push('<button class="u-close" aria-label="Close">×</button><h3><a data-p="' + esc(n.n) + '">' + esc(n.n) + "</a></h3>");
     h.push('<div class="meta">' + esc(n.k) + " · " + esc(D.owners[n.o]) + (n.v ? " · " + esc(n.v) : "") + "</div>");
@@ -604,9 +623,12 @@ JS = r"""<script>
     if (p.by.length) h.push("<h4>Used by " + p.by.length + "</h4>" + list(p.by, 24));
     h.push('<p><a data-p="' + esc(n.n) + '">Its page: messages, settings, code →</a></p>');
     info.innerHTML = h.join("");
-    info.querySelectorAll("a[data-p]").forEach(function (a) { a.href = "c-" + encodeURIComponent(a.dataset.p) + ".html"; });
+    info.querySelectorAll("a[data-p]").forEach(function (a) {
+      a.href = "c-" + encodeURIComponent(a.dataset.p) + ".html";
+      if (BARE) { a.target = "_blank"; a.rel = "noopener"; }
+    });
     info.hidden = false;
-    history.replaceState(null, "", "#map=" + encodeURIComponent(n.n));
+    history.replaceState(null, "", here("map=" + encodeURIComponent(n.n)));
     redraw();
   }
   function centre(i) {
@@ -790,6 +812,7 @@ JS = r"""<script>
   function guesses(text) {
     var u = words(text), all = [];
     L.skills.forEach(function (s) {
+      if (PICK && PICK[s[0]] !== 1) return;     // only the skills the link picked
       Object.keys(s[2]).forEach(function (intent) {
         var best = 0, like = "";
         sentencesOf(s, intent).forEach(function (x) { var v = likeness(u, x); if (v > best) { best = v; like = x; } });
@@ -1039,11 +1062,11 @@ JS = r"""<script>
       var all = {};
       S.plan.steps.forEach(function (st) { st.nodes.forEach(function (i) { all[i] = 1; }); });
       fitTo(Object.keys(all).map(Number));
-      history.replaceState(null, "", "#say=" + encodeURIComponent(text) + (LANG !== "en-US" ? "&lang=" + LANG : ""));
+      history.replaceState(null, "", here("say=" + encodeURIComponent(text) + (LANG !== "en-US" ? "&lang=" + LANG : "")));
       simGo(0); last = 0; requestAnimationFrame(tick);
     }).catch(function () { stage.querySelector(".u-sim").hidden = false; stage.querySelector(".u-sim").textContent = "The simulation can't be loaded."; });
   }
-  function stopSim() { S = null; stage.querySelector(".u-sim").hidden = true; history.replaceState(null, "", location.pathname + location.search); fit(); redraw(); }
+  function stopSim() { S = null; stage.querySelector(".u-sim").hidden = true; history.replaceState(null, "", here()); fit(); redraw(); }
   stage.querySelector(".u-sim").addEventListener("click", function (ev) {
     var b = ev.target.closest("button"), li = ev.target.closest("li");
     if (ev.target.closest("a")) return;
@@ -1058,7 +1081,9 @@ JS = r"""<script>
               word: "hello", language: "danish", what: "the dentist", item: "milk", plan: "today", day: "friday",
               song: "yesterday", genre: "jazz", room: "the kitchen", device: "the lamp", color: "blue", colour: "blue"};
   function random() {
-    var s = L.skills[Math.floor(Math.random() * L.skills.length)], ks = Object.keys(s[2]),
+    var pool = L.skills.filter(function (x) { return !PICK || PICK[x[0]] === 1; });
+    if (!pool.length) pool = L.skills;
+    var s = pool[Math.floor(Math.random() * pool.length)], ks = Object.keys(s[2]),
         tpl = s[2][ks[Math.floor(Math.random() * ks.length)]], line = tpl[Math.floor(Math.random() * tpl.length)];
     // the slots' names kept, so the sentence can be filled before it is unfolded
     var named = line.replace(/\{([^}:]+)(:[^}]*)?\}/g, function (m, slot) {
@@ -1098,6 +1123,64 @@ JS = r"""<script>
   sec.querySelector("#u-go").addEventListener("click", function () { follow(sec.querySelector("#u-say").value || "what time is it"); });
   sec.querySelector("#u-say").addEventListener("keydown", function (ev) { if (ev.key === "Enter") follow(ev.target.value || "what time is it"); });
 
+  // the repos a link picked, by repo or package name ("ovos-core[skills-essential]>=2" is ovos-core): those, the
+  // services they run in and the ringed services they talk with. Its title is shown as text, never as markup.
+  function pkg(s) { return String(s).toLowerCase().replace(/\[.*$/, "").replace(/[<>=!~;@ ].*$/, "").replace(/[-_.]+/g, "-").trim(); }
+  function choose(names) {
+    var want = {}, P = {}, n = 0;
+    names.forEach(function (x) { if (pkg(x)) want[pkg(x)] = 1; });
+    N.forEach(function (x, i) { if (want[pkg(x.n)] || (x.p && want[pkg(x.p)])) { P[i] = 1; n++; } });
+    if (!n) return null;
+    E.forEach(function (e) {
+      var a = e[0], b = e[1];
+      if (e[2] === "r" && P[a] === 1) P[b] = P[b] || 2;
+      if (e[2] === "b") { if (P[a] === 1 && N[b].h) P[b] = P[b] || 2; if (P[b] === 1 && N[a].h) P[a] = P[a] || 2; }
+    });
+    PICKN = n;
+    return P;
+  }
+  function banner(title, note) {
+    var box = document.createElement("div");
+    box.className = "u-set";
+    var b = document.createElement("b");
+    b.textContent = title;
+    var m = document.createElement("span");
+    m.className = "meta";
+    m.textContent = note + " · ";
+    var a = document.createElement("a");
+    if (BARE) {
+      a.href = here().replace(/(^|[#&])bare=1(&|$)/, "$1").replace(/[#&]$/, "");
+      a.target = "_blank"; a.rel = "noopener"; a.textContent = "Open in OVOS Atlas ↗";
+    } else { a.href = location.pathname + location.search; a.textContent = "Show the whole atlas"; }
+    m.appendChild(a);
+    if (title) box.appendChild(b);
+    box.appendChild(m);
+    sec.insertBefore(box, sec.firstChild);
+  }
+  function picked() {
+    var only = Q.get("only"), set = Q.get("set"), title = (Q.get("title") || "").slice(0, 120);
+    if (!only && !set) { if (title) banner(title, "OVOS Atlas"); return; }
+    var got = only ? Promise.resolve({only: only.split(",")}) :
+      (/^https:\/\//i.test(set) || !/^[a-z][a-z0-9+.-]*:/i.test(set) ? fetch(set).then(function (r) { return r.json(); }) : Promise.reject());
+    return got.then(function (x) {
+      var list = Array.isArray(x && x.only) ? x.only.map(String).slice(0, 2000) : [];
+      title = title || String((x && x.title) || "").slice(0, 120);
+      PICK = choose(list);
+      var more = 0, count = {};
+      if (PICK) Object.keys(PICK).forEach(function (k) { if (PICK[k] === 2) more++; count[N[k].f] = (count[N[k].f] || 0) + 1; });
+      if (PICK) {     // the families' buttons count what the link picked; the owner menu has nothing to pick from
+        sec.querySelectorAll(".u-fam[data-f]").forEach(function (b) {
+          var c = count[b.dataset.f] || 0, s = b.querySelector("span");
+          if (s) s.textContent = c;
+          b.hidden = !c;
+        });
+        sec.querySelector("#u-owner").hidden = true;
+      }
+      banner(title, PICK ? PICKN + " repos picked by the link" + (more ? ", and " + more + " of OpenVoiceOS' services they use" : "") :
+                           "none of the repos in the link is in the atlas – showing all of it");
+    }).catch(function () { banner(title, "The list in the link can't be loaded – showing all of the atlas"); });
+  }
+
   fetch("universe.json").then(function (r) { return r.json(); }).then(function (d) {
     D = d; N = d.nodes; E = d.edges; fams = d.families;
     E.forEach(function (e, k) { (adj[e[0]] = adj[e[0]] || []).push(k); (adj[e[1]] = adj[e[1]] || []).push(k); });
@@ -1112,6 +1195,8 @@ JS = r"""<script>
     if (!d.channels.length) cs.hidden = true;
     d.channels.forEach(function (c) { var op = document.createElement("option"); op.value = c;
       op.textContent = "As OVOS " + c + " installs it (" + N.filter(function (n) { return n.c && n.c[c]; }).length + ")"; cs.appendChild(op); });
+    return picked();
+  }).then(function () {
     size(); fit();
     if (/view=deps/.test(location.hash)) sec.querySelector('[data-mode="deps"]').click();
     var m = /map=([^&]+)/.exec(location.hash), want = m ? decodeURIComponent(m[1]) : null;
