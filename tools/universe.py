@@ -386,6 +386,8 @@ def simulation(fam, data, link):
         "utt": [[m, find(m)] for m in (conf.get("utterance_transformers") or {})],
         "dialog": [[m, find(m)] for m in (conf.get("dialog_transformers") or {})],
         "pipelines": pipelines,
+        # the channels whose ovos-bus-client sends a message under both names (the bridge, build.py)
+        "bridged": dict(getattr(fam, "bridged", None) or {}),
         "stages": {s: find(s) for s in sorted({s for p in pipelines.values() for s in p})},
         "msgs": {k: [m, link(m)] for k, m in SIM_MSGS.items()},
         "skills": skills,
@@ -866,8 +868,12 @@ JS = r"""<script>
       msgs: [M.wake, M.record]});
     step({title: "Speech becomes text", text: (d.stt[1] || "The STT plugin") + ", inside the listener, turns the recording into text.",
       nodes: [d.listener, d.stt[0]], hops: [[d.listener, d.stt[0], "in"]]});
+    var both = !!(d.bridged || {})[ch];
     step({title: "Over the bus to ovos-core", text: "The text goes out on the bus – ovos-messagebus carries every message. " +
-      "ovos-bus-client sends it under its old name too, for those that still listen for that.",
+      (both ? "ovos-bus-client sends it under its old name too, for those that still listen for that." :
+       "Here it goes under its old name, which ovos-core listens for; the ovos.* name comes with the bridge in ovos-bus-client 2.x" +
+       (Object.keys(d.bridged || {}).filter(function (c) { return d.bridged[c]; }).length ? " (on OVOS " +
+        Object.keys(d.bridged).filter(function (c) { return d.bridged[c]; }).join(", ") + ")" : "") + "."),
       nodes: [d.listener, d.bus, d.core], hops: [[d.listener, d.bus, "bus"], [d.bus, d.core, "bus"]], msgs: [M.utterance, M.legacy_utt]});
     if (d.utt.length) step({title: "Tidied up", text: "Utterance transformers in ovos-core: " + d.utt.map(function (x) { return x[0]; }).join(", ") + ".",
       nodes: [d.core].concat(d.utt.map(function (x) { return x[1]; })), hops: d.utt.map(function (x) { return [d.core, x[1], "in"]; })});
