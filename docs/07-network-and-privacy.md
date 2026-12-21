@@ -1,7 +1,7 @@
 # 7. The network and privacy
 
 What an Emkay sends out is something you can look at, not just a promise.
-Four parts work together, and they behave the same in a browser and on a
+Five parts work together, and they behave the same in a browser and on a
 Linux device:
 
 | Part | Repo | Does |
@@ -9,6 +9,7 @@ Linux device:
 | the network log in the browser | [emkay](https://github.com/emkay-voice/emkay) `web/netlog.js`, `py/emkay_mobile/netlog.py` | every request the OVOS worker makes, with the package that made it |
 | the network log on a device | [ovos-network-log](https://emkay.ai/technical-manual/c-ovos-network-log.html) | the same log, in the same format, for a normal OVOS (Emkay Home runs it) |
 | Guardian | [ovos-skill-guardian](https://emkay.ai/technical-manual/c-ovos-skill-guardian.html) | the voice: *"what did you send out today?"*, *"what just happened?"*, *"go offline"* – and the offer to go online for one question |
+| the x-ray | [ovos-xray](https://emkay.ai/technical-manual/c-ovos-xray.html) | how each sentence was understood, step by step, on `ovos.xray.*` – what was heard, which pipeline stages tried it, who answered and what left the device (its network entries come from the log); Emkay's x-ray screen, Guardian and AI Teacher show it, on a normal OVOS too |
 | the policy | [ovos-PHAL-plugin-netpolicy](https://emkay.ai/technical-manual/c-ovos-PHAL-plugin-netpolicy.html) | on Linux: per service, `direct` or `blocked`, enforced with nftables |
 
 ## The log
