@@ -774,6 +774,8 @@ def scan_js(path, found):
         n += 1
         rel = os.path.relpath(f, path)
         for i, line in enumerate(read(f).splitlines(), 1):
+            if line.lstrip().startswith(("//", "/*", "*")):      # a comment: an example, not code
+                continue
             for m in JS_EMIT.finditer(line):
                 if good(m.group(1)):
                     found["emits"].setdefault(m.group(1), []).append({"file": rel, "line": i, "how": "js"})

@@ -34,7 +34,7 @@ Two packages for any OpenVoiceOS, not only Emkay:
 
 | Package | What |
 |---|---|
-| [ovos-bus-names](https://github.com/emkay-voice/ovos-bus-names) | hear a bus message under its Mycroft-era name and its `ovos.*` name, and run once. Until OVOS' stable channel has ovos-bus-client 2.x's bridge, Emkay's repos hear both names and send the old one; this does the hearing and the de-duplication (Python, and a JS copy for raw-websocket clients) |
+| [ovos-bus-names](https://emkay.ai/technical-manual/c-ovos-bus-names.html) | hear a bus message under its Mycroft-era name and its `ovos.*` name, and run once. Until OVOS' stable channel has ovos-bus-client 2.x's bridge, Emkay's repos hear both names and send the old one; this does the hearing and the de-duplication (Python, and a JS copy for raw-websocket clients) |
 | [ovos-prospector](https://emkay.ai/technical-manual/c-ovos-prospector.html) | the [atlas](https://emkay.ai/atlas/)' and [Klondike](https://emkay.ai/klondike/)'s data as answers – `search`, `repo`, `message`, `impact`, `changes`, `channels`, `follow`, `installed` – as an MCP server or from Python; [ovos-skill-prospector](https://emkay.ai/technical-manual/c-ovos-skill-prospector.html) asks the same by voice |
 
 ## Where a finished skill goes
