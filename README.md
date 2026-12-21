@@ -49,6 +49,11 @@ and [the OVOS message spec](https://openvoiceos.github.io/message_spec/).
 The same tools make [OVOS Atlas](https://emkay.ai/atlas/) – the whole
 OpenVoiceOS ecosystem and the community's skills and plugins, read from the
 code the same way every night.
+Its map can show Emkay alone, with the OpenVoiceOS services Emkay talks with:
+[Emkay](https://emkay.ai/atlas/#set=/atlas-sets/emkay.json),
+[Emkay Home](https://emkay.ai/atlas/#set=/atlas-sets/emkay-home.json) and
+[Emkay with everything](https://emkay.ai/atlas/#set=/atlas-sets/emkay-everything.json) –
+the lists are made every night from Emkay's own (emkay.ai's `tools/atlas_sets.mjs`).
 
 ## Building it
 
