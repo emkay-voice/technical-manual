@@ -1989,6 +1989,8 @@ def changes_page(fam):
          "and hear, Health, ovos-spec-lint, legacy names, dependencies, OpenVoiceOS' channels and languages. "
          f"Kept for the last nights; as feeds too: {feeds}.</p>",
          '<p><label><input type="checkbox" id="only-watched"> only the repos I watch (☆ on a repo\'s page, kept in this browser)</label></p>']
+    # a repo that is gone, or has another name now, has no page to link to
+    here = lambda n: f'<a href="c-{esc(n)}.html">{esc(n)}</a>' if n in fam.repos else esc(n)
     for night in HIST["nights"]:
         cs = night["changes"]
         b.append(f'<h2 id="{esc(night["date"])}">{esc(night["date"])}</h2>')
@@ -2002,7 +2004,7 @@ def changes_page(fam):
         for c in cs:
             per[c["name"]].append(c)
         b.append(f'<p class="meta">{len(cs)} changes in {len(per)} repos.</p><ul>' + "".join(
-            f'<li data-r="{esc(n)}"><a href="c-{esc(n)}.html">{esc(n)}</a>: ' + "; ".join(change_html(fam, c) for c in per[n]) + "</li>"
+            f'<li data-r="{esc(n)}">{here(n)}: ' + "; ".join(change_html(fam, c) for c in per[n]) + "</li>"
             for n in sorted(per, key=str.lower)) + "</ul>")
     b.append(WATCH_JS % {"store": S["storage"]})
     return "\n".join(b)
