@@ -603,14 +603,17 @@ class PyScan(ast.NodeVisitor):
                 self.found["intents"].setdefault(v, []).append({"file": self.rel, "line": line})
         elif fname in self.helpers and args:
             # self._ask("ovos.lists.get", …): a helper that sends or hears the message it is given
+            # ask("skillmanager.list", answer="mycroft.skills.list"): the answer has a name of its own
+            named = [v for k in node.keywords if k.arg in ("answer", "reply_type")
+                     for v in self.resolve(k.value) or [] if good(v)]
             for i, what, waits in self.helpers[fname]:
                 if i < len(args) and isinstance(args[i], (ast.Constant, ast.JoinedStr, ast.Name, ast.Attribute)):
                     vals = self.resolve(args[i]) or []
                     for v in vals:
                         if good(v):
                             self.add(what, v, line=line, how=f"via {fname}()")
-                            if waits:
-                                self.add("listens", v + ".response", line=line, how=f"via {fname}()")
+                            for w in (named or [v + ".response"]) if waits else []:
+                                self.add("listens", w, line=line, how=f"via {fname}()")
         elif fname == "get" and recv.endswith("settings") and args:
             for v in self.resolve(args[0]) or []:
                 self.found["settings_read"].setdefault(v, {"file": self.rel, "line": line})
