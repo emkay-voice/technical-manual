@@ -14,7 +14,7 @@ optional: every Emkay runs on its own.
 
 | Service | Image | Does |
 |---|---|---|
-| `ovos_messagebus`, `ovos_core` | `smartgic/ovos-*:alpha` (ovos-docker) | stock OVOS, the "server" compose: no microphone or speaker in the house |
+| `ovos_messagebus`, `ovos_core` | `smartgic/ovos-*:alpha` (ovos-docker); `ovos_core` with the house's skills put in, `core/` | stock OVOS, the "server" compose: no microphone or speaker in the house |
 | `emkay_home` | `image/` | hivemind-core 5 (Noise) and the house page, `emkay_home/` |
 | `emkay_home_panel` | `panel/` | the stock ovos-control-panel for the house's OVOS, on localhost |
 | `emkay_home_stt`, `emkay_home_tts` | `speech/` | `ovos-stt-server` (onnx-asr, a model per language) and `ovos-tts-server` (Piper), when speech is in the house |
