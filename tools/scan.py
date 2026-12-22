@@ -748,6 +748,8 @@ JS_EMIT = re.compile(r"""\b(?:emit|send|busSend|sendBus|publish)\(\s*['"]([^'"\s
 JS_LISTEN = re.compile(r"""\b(?:on|once|onBus|busOn|subscribe|addBusListener)\(\s*['"]([^'"\s]+)['"]""")
 #: `case "ovos.kiosk.status":` in a switch over a bus message's type (Emkay's app.js)
 JS_CASE = re.compile(r"""\bcase\s+['"]([^'"\s]+)['"]\s*:""")
+#: `m.type === "question:action"`, `topic === "ovos.local_only.changed"`: a message's type compared where it is heard
+JS_COMPARE = re.compile(r"""\b(?:type|topic)\s*===?\s*['"]([^'"\s]+)['"]""")
 
 
 #: a string that is the start of message names ("ovos.screen.settings."): code that dispatches on it
@@ -779,7 +781,7 @@ def scan_js(path, found):
             for m in JS_EMIT.finditer(line):
                 if good(m.group(1)):
                     found["emits"].setdefault(m.group(1), []).append({"file": rel, "line": i, "how": "js"})
-            for m in list(JS_LISTEN.finditer(line)) + list(JS_CASE.finditer(line)):
+            for m in list(JS_LISTEN.finditer(line)) + list(JS_CASE.finditer(line)) + list(JS_COMPARE.finditer(line)):
                 if good(m.group(1)):
                     found["listens"].setdefault(m.group(1), []).append({"file": rel, "line": i, "how": "js"})
     return n
