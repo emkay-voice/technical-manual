@@ -24,6 +24,7 @@ Read it at **[emkay.ai/technical-manual](https://emkay.ai/technical-manual/)**.
 8. [Emkay Dev](docs/08-emkay-dev.md) – Blocks, Code, Terminal, the store
 9. [Build, test and release](docs/09-build-test-release.md) – CI, PR builds, versions, PyPI
 10. [docs/bus.yaml](docs/10-bus-yaml.md) – how a repo describes its bus messages, and how this manual checks them
+11. [Images](docs/11-images.md) – Emkay and Emkay Home on a machine of their own: the disk, what is yours, updates and the way back
 
 ## Made from the code
 

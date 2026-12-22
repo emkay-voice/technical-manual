@@ -12,6 +12,7 @@ with each one's details, is [Components](https://emkay.ai/technical-manual/compo
 | **Emkay** – OpenVoiceOS in a browser | [emkay](https://github.com/emkay-voice/emkay) | the browser of a device | app.emkay.ai |
 | Emkay's screen (GUI-1 client, face packs) | [ovos-gui-web](https://github.com/emkay-voice/ovos-gui-web) | in Emkay's page; any OVOS | – |
 | Emkay on a Mark II or Pi | [emkay-bootable](https://github.com/emkay-voice/emkay-bootable) | an image on the device | – |
+| Emkay Home on a PC or a Pi | [emkay-home-bootable](https://github.com/emkay-voice/emkay-home-bootable) | an image on the machine | `emkay-home.local` |
 | Kiosk guides and helper scripts | [emkay-kiosk](https://github.com/emkay-voice/emkay-kiosk) | the device | emkay.ai/kiosk |
 | **Emkay Home** – the house's OpenVoiceOS | [emkay-home](https://github.com/emkay-voice/emkay-home) | Docker on a machine in the house; HA app | `https://<house>/` |
 | **My Emkay** – your Emkays as one | [my](https://github.com/emkay-voice/my), [ovos-PHAL-plugin-sync](https://github.com/emkay-voice/ovos-PHAL-plugin-sync) | each Emkay; a private GitHub repo as storage | my.emkay.ai |
