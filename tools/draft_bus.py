@@ -124,6 +124,27 @@ def draft(path):
     return out, names
 
 
+def lacking(path, sent=(), heard=()):
+    """The entries docs/bus.yaml lacks, as YAML to put in it: for the messages named, with the text the code or
+    the repo's own Markdown has for them, else TODO. "" when none is named."""
+    if not sent and not heard:
+        return ""
+    found, _ = scan.scan_python(path)
+    scan.scan_js(path, found)
+    rows = table_rows(path)
+    out = {}
+    for side, names in (("emits", sent), ("listens", heard)):
+        for name in sorted(names):
+            if side == "emits" and name.removesuffix(".response") in heard:
+                continue                # its question is new too: the answer is that one's `reply`
+            e = entry(name, found[side], rows, side, found["func_docs"], found["msg_handlers"])
+            if side == "listens" and name + ".response" in sent:
+                keys = sorted({k for r in found["emits"].get(name + ".response", []) for k in r.get("data") or []})
+                e.setdefault("reply", "{" + ", ".join(keys) + "}" if keys else "TODO")
+            out.setdefault(side, {})[name] = e
+    return yaml.safe_dump(out, sort_keys=False, allow_unicode=True, width=100)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("path")

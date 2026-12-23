@@ -116,6 +116,30 @@ issue up to date, and closes it when the code and `docs/bus.yaml` agree.
 So anyone in the organisation can pick an issue with that label and fix the
 repo – there is nothing to do on the issue itself.
 
+What `docs/bus.yaml` lacks is in the issue as YAML too, ready to put in,
+with the texts the code has. It is a draft: only someone who knows the repo
+can say whether a text is right, and what it doesn't know says `TODO`.
+
 `tools/issues.py` does it (without `--apply` it only says what it would
-do). The workflow needs the secret `ISSUES_TOKEN`, a token that may write
-issues in the emkay-voice repos.
+do). The workflow writes them as the GitHub App *Emkay technical manual*, or
+with the secret `ISSUES_TOKEN`, a token that may write issues in the
+emkay-voice repos.
+
+## On a pull request
+
+The same check can run on a repo's pull requests, so a new message without a
+description is seen before it is merged. The repo has this file,
+`.github/workflows/bus.yml`:
+
+```yaml
+name: docs/bus.yaml
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  bus:
+    uses: emkay-voice/technical-manual/.github/workflows/bus.yml@main
+```
+
+A red check says what is missing, with the same draft, in the run's summary.
+On your own machine it is `python tools/check_bus.py path/to/repo`.

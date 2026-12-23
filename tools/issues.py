@@ -21,6 +21,7 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build  # noqa: E402
+import draft_bus  # noqa: E402
 
 LABEL = "technical-manual"
 LABEL_COLOUR = "22a7f0"
@@ -80,7 +81,23 @@ def items_md(h):
     return "- " + re.sub(r"</?code>", "`", html.unescape(re.sub(r"<(?!/?code)[^>]+>", "", h["html"])))
 
 
-def body(repo, found):
+SENT, HEARD = "sent in the code, not in docs/bus.yaml", "heard in the code, not in docs/bus.yaml"
+
+
+def draft_md(path, found):
+    """What docs/bus.yaml lacks, ready to put in it (tools/draft_bus.py). Nothing when the clone isn't there."""
+    names = {what: [i for h in found.get(what, []) for i in h.get("items") or []] for what in (SENT, HEARD)}
+    if not any(names.values()) or not path or not os.path.isdir(path):
+        return []
+    text = draft_bus.lacking(path, names[SENT], names[HEARD])
+    out = ["### A draft to put in", "",
+           "Each entry goes under the `emits:` or `listens:` that is there already. The texts are the code's own, "
+           "where it has any: read them through, and write the ones that say `TODO`.", "", "```yaml",
+           text.rstrip(), "```", ""]
+    return out
+
+
+def body(repo, found, path=None):
     out = [MARK,
            f"The [technical manual]({SITE}/) checks every night that this repo's `docs/bus.yaml` "
            f"([the format]({GUIDE})) and its code agree. This time it found:", ""]
@@ -92,6 +109,7 @@ def body(repo, found):
                 if line not in seen:
                     seen.append(line)
         out += seen + [""]
+    out += draft_md(path, found)
     out += [f"The whole picture: [this repo in the manual]({SITE}/c-{repo}.html) · "
             f"[Health]({SITE}/health.html#{build.slug(repo)}).", "",
             "This issue is kept up to date by the nightly check, and closed by it when all agree – "
@@ -125,7 +143,7 @@ def main():
             continue
         mine = [i for i in open_ or [] if MARK in (i.get("body") or "")]
         if name in found:
-            text = body(name, found[name])
+            text = body(name, found[name], r.get("path"))
             if mine:
                 if mine[0]["body"].strip() != text.strip():
                     print(f"~ {full}#{mine[0]['number']}: updated")
