@@ -207,6 +207,14 @@ def version_py(path):
 
 #: SpecMessage member name -> its topic (ovos-spec-tools' SpecMessage), filled before the repos are read
 SPEC_NAMES = {}
+#: a message's other name, both ways: "speak" <-> "ovos.utterance.speak" (ovos-spec-tools' MIGRATION_MAP), filled
+#: with SPEC_NAMES. ovos-bus-names' both(), on_both() and add_event_both() hear a message under the two.
+OTHER_NAME = {}
+
+
+def both_names(vals):
+    """Each name, and its other name when it has one."""
+    return list(dict.fromkeys(n for v in vals for n in (v, OTHER_NAME.get(v)) if n))
 
 
 def spec_member(node):
@@ -279,7 +287,8 @@ def constants(trees):
             elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
                 targets, value = [stmt.target], stmt.value
             vals = strings(value) if value is not None else None
-            if vals is None and isinstance(value, (ast.JoinedStr, ast.BinOp)):
+            if vals is None and (isinstance(value, (ast.JoinedStr, ast.BinOp)) or
+                                 isinstance(value, ast.Call) and getattr(value.func, "id", None) == "both"):
                 later.append((targets, value))
             for t in targets:
                 key = t.id if isinstance(t, ast.Name) else t.attr if isinstance(t, ast.Attribute) else None
@@ -390,6 +399,10 @@ class PyScan(ast.NodeVisitor):
                 and node.func.attr in self.returns:
             # self._handlers(): what that method returns (a mixin's {topic: handler} in another file)
             return self.returns[node.func.attr]
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "both" and len(node.args) == 1:
+            # both("mycroft.mic.listen"): the name and its ovos.* one (ovos-bus-names)
+            vals = self.resolve(node.args[0])
+            return both_names(vals) if vals else None
         if isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("tuple", "list", "set", "sorted", "frozenset", "str") \
                 and len(node.args) == 1:
             return self.resolve(node.args[0])
@@ -462,7 +475,9 @@ class PyScan(ast.NodeVisitor):
     # -- scopes
     def visit_FunctionDef(self, node):
         self.funcs.append(node.name)
-        self.scopes.append({})
+        # a parameter hides a constant of the same name (def _emit(self, name): PREFIX + name)
+        a = node.args
+        self.scopes.append({p.arg: None for p in a.posonlyargs + a.args + a.kwonlyargs})
         for dec in node.decorator_list:
             self.decorator(dec)
         for stmt in node.body:
@@ -575,6 +590,19 @@ class PyScan(ast.NodeVisitor):
         elif fname == "add_event" and first is not None:
             handler = args[1] if len(args) > 1 else kw.get("handler")
             self.names(first, line, "add_event", "listens", handler=self.handler(handler))
+        elif fname in ("on_both", "add_event_both") and len(args) > 1:
+            # ovos-bus-names' on_both(bus, name, handler) and add_event_both(skill, name, handler)
+            handler = self.handler(args[2]) if len(args) > 2 else None
+            for v in self.names(args[1], line, fname, "listens", handler=handler):
+                if v in OTHER_NAME:
+                    self.add("listens", OTHER_NAME[v], line=line, how=fname, handler=handler)
+        elif fname == "update" and recv.split(".")[-1] == "HANDLERS" and first is not None:
+            # devicepanel.HANDLERS.update({"ovos.emkay_device.dev.on": dev_on, …}): a page's messages, answered
+            # by the page's own server (emkay-bootable)
+            self.names(first, line, "HANDLERS", "listens")
+        elif fname == "play_audio" and self.classes and "self" in recv.split("."):
+            # ovos-workshop's OVOSSkill.play_audio(file, instant=…) sends one of these for the skill
+            self.found["implied"].append("mycroft.audio.play_sound" if "instant" in kw else "mycroft.audio.queue")
         elif fname in ("on", "once") and first is not None and (
                 "bus" in recv or (isinstance(f, ast.Name) and self.lookup("\0alias:" + f.id))):
             handler = args[1] if len(args) > 1 else None
@@ -667,10 +695,34 @@ def helpers(trees):
     return out
 
 
+def imports(f, tree, per_file):
+    """The constants a file imports from another file of the repo: {name here: [strings]}."""
+    out = {}
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.ImportFrom):
+            continue
+        parts = (n.module or "").split(".") if n.module else []
+        if n.level:
+            base = os.path.dirname(f)
+            for _ in range(n.level - 1):
+                base = os.path.dirname(base)
+            stem = os.path.join(base, *parts)
+            files = [g for g in (stem + ".py", os.path.join(stem, "__init__.py")) if g in per_file]
+        else:
+            tail = os.sep + os.path.join(*parts)
+            files = [g for g in per_file if g.endswith((tail + ".py", tail + os.sep + "__init__.py"))]
+        if len(files) != 1:       # not the repo's own, or more than one it could be
+            continue
+        for a in n.names:
+            if a.name in per_file[files[0]]:
+                out[a.asname or a.name] = per_file[files[0]][a.name]
+    return out
+
+
 def scan_python(path):
     found = {"emits": {}, "listens": {}, "dynamic": [], "intents": {}, "dialogs": {},
              "settings_read": {}, "responses": [], "suffixes": {}, "func_docs": {}, "msg_handlers": {},
-             "prefixes": []}
+             "prefixes": [], "implied": []}
     files = list(walk(path, ".py"))
     trees = []
     for f in files:
@@ -688,11 +740,13 @@ def scan_python(path):
                     found["func_docs"].setdefault(n.name, " ".join(first.split()))
     per_file = {f: constants([tree])[0] for f, tree in trees}
     helps = helpers(t for _, t in trees)
+    # from emkay_privacy import PREFIX: the PREFIX of that file, not every PREFIX in the repo
+    imported = {f: imports(f, tree, per_file) for f, tree in trees}
 
     def file_attrs(f):
         # a module constant defined in this file wins over one of the same name elsewhere;
         # self.X set here and in another file (a subclass's BUS = "ludo") takes the other file's
-        local = per_file[f]
+        local = {**imported[f], **per_file[f]}
         others = {}
         for g, c in per_file.items():
             if g != f:
@@ -727,7 +781,14 @@ def scan_python(path):
     # message.response() inside a handler answers the message(s) that handler listens to
     # pairs whose first is a whole message name ("ovos.home.get"), not a part ("stop" in a loop)
     pairs = {h: {m for m in msgs if good(m) and ("." in m or ":" in m)} for h, msgs in pairs.items()}
+    # ("available.get", handler) in a loop with BUS + name: the whole name that is heard, not the end of it
+    whole = {m: [x for x in found["listens"] if x.endswith("." + m)] if m not in found["listens"] else []
+             for msgs in pairs.values() for m in msgs}
+    pairs = {h: {x for m in msgs for x in whole[m] or [m]} for h, msgs in pairs.items()}
     handlers = {h: set(msgs) for h, msgs in pairs.items()}
+    defined = {os.path.relpath(f, path): {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+               for f, tree in trees}
+    near = {}       # (file, handler): two files may each have a said() or an answer()
     found["msg_handlers"] = {}
     for h, msgs in pairs.items():
         for m in msgs:
@@ -736,8 +797,14 @@ def scan_python(path):
         for r in recs:
             if r.get("handler"):
                 handlers.setdefault(r["handler"], set()).add(msg)
+                near.setdefault((r["file"], r["handler"]), set()).add(msg)
     for r in found.pop("responses"):
-        for msg in sorted(handlers.get(r["func"], ())):
+        msgs = near.get((r["file"], r["func"]))
+        if not msgs:
+            # listened to in another file (a mixin's handler) – not what another file's own said() hears
+            own = {m for (f, h), ms in near.items() if h == r["func"] and h in defined.get(f, ()) for m in ms}
+            msgs = handlers.get(r["func"], set()) - (own if r["func"] in defined.get(r["file"], ()) else set())
+        for msg in sorted(m for m in msgs if not m.endswith(".response")):     # an answer isn't answered
             rec = {"file": r["file"], "line": r["line"], "how": "response"}
             if r["data"]:
                 rec["data"] = r["data"]
@@ -1061,6 +1128,7 @@ def scan(repo, path):
         "emits": found["emits"], "listens": found["listens"], "dynamic": found["dynamic"],
         "listens_suffix": found["suffixes"],
         "prefixes": sorted(found["prefixes"]),
+        "implied": sorted(set(found["implied"])),
         "intents": found["intents"], "dialogs_spoken": sorted(found["dialogs"]),
         "settings_read": found["settings_read"],
         "settings": cp_fields + settingsmeta(path),
@@ -1287,6 +1355,8 @@ def spec_topics(base):
         print(f"ovos-spec-tools' topics can't be read: {e!r}", file=sys.stderr)
         return {}
     SPEC_NAMES.update({v["name"]: k for k, v in data["topics"].items()})
+    for old, v in data["migration"].items():
+        OTHER_NAME.update({old: v["topic"], v["topic"]: old})
     return data
 
 

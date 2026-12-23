@@ -2645,14 +2645,25 @@ def health(fam):
         for side, label in (("emits", "sent"), ("listens", "heard")):
             code = set(r[side])
             documented = set(doc.get(side) or {})
+            # described where the question is: what this repo hears with its `reply`, and what it asks
+            answers = {m + ".response" for m, info in (doc.get("listens" if side == "emits" else "emits") or {}).items()
+                       if side == "listens" or (isinstance(info, dict) and info.get("reply"))}
+            described = documented | answers
             add(name, f"{label} in the code, not in {where_doc(r)}",
-                sorted(c for c in code - documented
-                       if not any(pattern(d) and pattern(d).match(c) for d in documented)))
+                sorted(c for c in code - described
+                       if not any(pattern(d) and pattern(d).match(c) for d in described)
+                       # ovos.noise.{what}, with the names it can be written out
+                       and not (pattern(c) and any(pattern(c).match(d) for d in described))
+                       # the same message under its other name (speak, ovos.utterance.speak)
+                       and fam.counterpart(c) not in documented))
             suffixes = set(r.get("listens_suffix") or {}) if side == "listens" else set()
             gone = sorted(m for m in documented - code
                           if not any(pattern(c) and pattern(c).match(m) for c in code)
                           and not (pattern(m) and any(pattern(m).match(c) for c in code))
                           and not any(m.endswith("." + x) for x in suffixes)
+                          and not (side == "emits" and m in (r.get("implied") or []))
+                          # an answer sent by a helper (self._answer(message, …)): the question is still heard
+                          and not (side == "emits" and m.endswith(".response") and m[:-9] in r["listens"])
                           # heard by its prefix (topic.startswith("ovos.screen.settings."))
                           and not (side == "listens" and any(m.startswith(x) for x in r.get("prefixes") or [])))
             add(name, f"in {where_doc(r)} as {label}, not seen in the code" +
@@ -2686,6 +2697,8 @@ def health(fam):
         if key in merged and h["html"].startswith("<code>"):
             merged[key]["html"] += ", " + h["html"]
             merged[key]["count"] += h["count"]
+            if h.get("items"):       # the issues in the repos list every one (tools/issues.py)
+                merged[key]["items"] = (merged[key].get("items") or []) + h["items"]
         else:
             merged[key] = dict(h)
     _HEALTH[id(fam)] = list(merged.values())
