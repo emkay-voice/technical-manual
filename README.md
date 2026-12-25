@@ -25,6 +25,7 @@ Read it at **[emkay.ai/technical-manual](https://emkay.ai/technical-manual/)**.
 9. [Build, test and release](docs/09-build-test-release.md) – CI, PR builds, versions, PyPI
 10. [docs/bus.yaml](docs/10-bus-yaml.md) – how a repo describes its bus messages, and how this manual checks them
 11. [Images](docs/11-images.md) – Emkay and Emkay Home on a machine of their own: the disk, what is yours, updates and the way back
+12. [emkay-bootable](docs/12-emkay-bootable.md) – one image, three places to think: speaker or display, the device in Home Assistant, Home Assistant's login and the house's buttons, the screen
 
 ## Made from the code
 
